@@ -36,6 +36,7 @@ import FleetStats from "./fleetStats"
 import OfficerSelectionModal from "./modals/officerSelectionModal"
 import OfficerRosterPanel from "./officerRosterPanel"
 import SidebarShipTile from "./SidebarShipTile"
+import ShareFleetButton from "./shareFleetBtn"
 import Spinner from "./spinner"
 
 const GRID_SIZE = 25
@@ -572,7 +573,12 @@ export default function Screen({ children }: { children?: ReactNode }) {
             />
           </div>
         </div>
-        <FleetStats fleet={fleet} officers={officers} compact />
+        <div className="flex items-stretch gap-1">
+          <div className="min-w-0 flex-1">
+            <FleetStats fleet={fleet} officers={officers} compact />
+          </div>
+          <ShareFleetButton compact />
+        </div>
       </div>
       <div
         ref={railRef}
@@ -603,6 +609,9 @@ export default function Screen({ children }: { children?: ReactNode }) {
             onUnassign={unassignOfficer}
           />
           <FleetStats fleet={fleet} officers={officers} />
+          <div className="px-2 pb-2">
+            <ShareFleetButton />
+          </div>
         </div>
         {sortedFleet.map((entry) => (
           <div

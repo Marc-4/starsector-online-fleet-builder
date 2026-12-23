@@ -28,6 +28,15 @@ React SPA for creating starsector fleets: assign weapons, hullmods, fighters, an
 - autofit variants
 - shortcuts
 
+## Share links
+
+Fleets travel in the URL hash (`#fleet=...`). For shorter links, `shortener/`
+contains an optional Cloudflare Worker + KV service that stores the hash and
+serves `/f/<code>` redirects; see [shortener/README.md](shortener/README.md).
+Set `VITE_SHORTENER_URL` to the deployed shortener origin at build time - the
+Share button shortens through it and falls back to the full link when unset or
+unreachable.
+
 ## Roadmap
 
 - customize weapon groups

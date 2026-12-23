@@ -1,0 +1,13 @@
+{
+  "name": "fleet-shortener",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy",
+    "kv:create": "wrangler kv namespace create FLEETS"
+  },
+  "devDependencies": {
+    "wrangler": "^4.0.0"
+  }
+}

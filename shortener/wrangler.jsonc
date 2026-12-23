@@ -1,0 +1,22 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "fleet-shortener",
+  "main": "src/index.ts",
+  "compatibility_date": "2025-09-01",
+  // Create with: npx wrangler kv namespace create FLEETS
+  // then paste the returned id here (a dummy id is fine for local dev).
+  "kv_namespaces": [
+    { "binding": "FLEETS", "id": "REPLACE_WITH_KV_NAMESPACE_ID" }
+  ],
+  "vars": {
+    // GitHub Pages app URL, including the repo base path, no trailing slash.
+    // "APP_URL": "https://YOUR_NAME.github.io/starsector-online-fleet-builder",
+    "APP_URL": "http://localhost:3000",
+    // Origin allowed to POST new fleets (the GitHub Pages origin).
+    "ALLOWED_ORIGIN": "http://localhost:3000",
+    // Optional: drop stored fleets after 90 days (KV minimum is 60 seconds).
+    "FLEET_TTL_SECONDS": "7776000"
+  }
+  // Uncomment to serve on a custom domain:
+  // "routes": [{ "pattern": "fleet-short.example.com", "custom_domain": true }]
+}

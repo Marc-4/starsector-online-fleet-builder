@@ -1,0 +1,27 @@
+# Local development for the fleet shortener.
+# Production runs as a Cloudflare Worker (`npm run deploy`); this compose
+# file only runs `wrangler dev` with a persisted local KV store.
+#
+#   docker compose -f shortener/docker-compose.yml up
+#   curl http://localhost:8787/api/health
+name: fleet-shortener
+
+services:
+  shortener:
+    # Full image: workerd needs CA certificates to start.
+    image: node:22-bookworm
+    working_dir: /app
+    command: >
+      sh -c "npm install --no-audit --no-fund &&
+             npx wrangler dev --local --persist-to /data --ip 0.0.0.0 --port 8787"
+    volumes:
+      - .:/app
+      # Keep installed deps and local KV state out of the host tree.
+      - shortener-node-modules:/app/node_modules
+      - shortener-state:/data
+    ports:
+      - "8787:8787"
+
+volumes:
+  shortener-node-modules:
+  shortener-state:
