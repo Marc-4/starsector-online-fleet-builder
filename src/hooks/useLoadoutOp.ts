@@ -13,7 +13,8 @@ import {
   getHullModCost,
   getWeaponFluxPerSecond
 } from "#/lib/csvParser"
-import type { fleetEntry, hullMod, weaponStats, wingStats } from "#/types"
+import { applyOfficerEffects } from "#/lib/officerEffects"
+import type { fleetEntry, hullMod, officer, weaponStats, wingStats } from "#/types"
 import { useWeaponMountInfo } from "./useWeaponMountInfo"
 
 export type AssignedHullmod = { id: string; mod: hullMod; cost: number }
@@ -22,7 +23,7 @@ export type BuiltInHullmod = { id: string; mod: hullMod }
 export type SmoddedHullmod = { id: string; mod: hullMod }
 
 /** All OP accounting + modded stats for one fleet entry. */
-export function useLoadoutOp(activeTile: fleetEntry) {
+export function useLoadoutOp(activeTile: fleetEntry, officer?: officer) {
   const [allWeaponStats, setAllWeaponStats] = useState<weaponStats[]>([])
   const [allWingStats, setAllWingStats] = useState<wingStats[]>([])
   const [hullModById, setHullModById] = useState<Map<string, hullMod>>(
@@ -170,20 +171,24 @@ export function useLoadoutOp(activeTile: fleetEntry) {
   }, [assignedHullmods])
   const moddedShip = useMemo(
     () =>
-      applyHullmods(
-        activeTile.ship,
-        [
-          ...(activeTile.ship.meta.builtInMods ?? []),
-          ...(activeTile.hullmods ?? []),
-          ...(activeTile.smods ?? [])
-        ],
-        activeTile.smods ?? []
+      applyOfficerEffects(
+        applyHullmods(
+          activeTile.ship,
+          [
+            ...(activeTile.ship.meta.builtInMods ?? []),
+            ...(activeTile.hullmods ?? []),
+            ...(activeTile.smods ?? [])
+          ],
+          activeTile.smods ?? []
+        ),
+        officer
       ),
     [
       activeTile.ship,
       activeTile.ship.meta.builtInMods,
       activeTile.hullmods,
-      activeTile.smods
+      activeTile.smods,
+      officer
     ]
   )
   const { dp: effectiveDP, suppliesRec: effectiveSuppliesRec, delta: deploymentDelta } =

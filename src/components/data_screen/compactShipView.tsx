@@ -1,7 +1,9 @@
 import { getCrPenalty, getMaxCr } from "#/hullModData"
+import { getOfficerMaxCrBonus } from "#/lib/officerEffects"
 import type {
   fleetEntry,
   hullMod,
+  officer,
   shipStats,
   weapon,
   weaponSlot,
@@ -11,18 +13,19 @@ import type {
 import type { AssignedHullmod, BuiltInHullmod, SmoddedHullmod } from "../../hooks/useLoadoutOp"
 import { MAX_ZOOM_DESKTOP, MIN_ZOOM, ZOOM_STEP } from "../../hooks/useShipZoom"
 import CommonButton from "../commonBtn"
+import ActiveShipModals from "./activeShipModals"
 import CombatReadinessBar from "./combatReadinessBar"
 import FighterBay from "./fighterBay"
 import FighterBayColumn from "./fighterBayColumn"
 import HoverTooltipPanel from "./hoverTooltipPanel"
 import HullmodRoster from "./hullmodRoster"
+import OfficerPortrait from "./officerPortrait"
 import ShipDisplay from "./shipDisplay"
 import ShipInfoCard from "./shipInfoCard"
 import ShipName from "./shipName"
 import SlotActionSheet from "./slotActionSheet"
 import StatCluster from "./statCluster"
 import ZoomControls from "./zoomControls"
-import ActiveShipModals from "./activeShipModals"
 
 export type CompactShipViewProps = {
   activeTile: fleetEntry
@@ -89,6 +92,9 @@ export type CompactShipViewProps = {
   onBuildIn: (id: string) => void
   onHullmodsChange: (hullmods: string[]) => void
   onCustomNameChange: (value: string) => void
+  /** Commander assigned to this ship (resolved from the fleet roster). */
+  assignedOfficer?: officer
+  onOpenOfficer: () => void
   onStrip: () => void
 }
 
@@ -114,16 +120,26 @@ export default function CompactShipView(p: CompactShipViewProps) {
       <div className="flex flex-col gap-2 rounded  items-end p-2">
         <CombatReadinessBar
           cr={Math.max(0, activeTile.cr - getCrPenalty(allModIds))}
-          maxCr={getMaxCr(allModIds)}
+          maxCr={getMaxCr(allModIds) + getOfficerMaxCrBonus(p.assignedOfficer)}
         />
         <StatCluster {...p.statClusterProps} onInfoToggle={() => p.setCompactTab("info")} />
       </div>
       <div className="flex flex-col gap-2 rounded  p-2">
-        <ShipName
-          hullName={activeTile.ship.meta.hullName}
-          customName={activeTile.customName}
-          onCustomNameChange={p.onCustomNameChange}
-        />
+        <div className="flex items-start gap-2">
+          <div className="min-w-0 flex-1">
+            <ShipName
+              hullName={activeTile.ship.meta.hullName}
+              customName={activeTile.customName}
+              onCustomNameChange={p.onCustomNameChange}
+            />
+          </div>
+          <div className="shrink-0 [&>button]:h-16 [&>button]:w-16">
+            <OfficerPortrait
+              officer={p.assignedOfficer}
+              onClick={p.onOpenOfficer}
+            />
+          </div>
+        </div>
         <div
           className="flex h-[34vh] min-h-56 items-center justify-center overflow-hidden rounded touch-manipulation"
           onWheel={p.handleWheel}
@@ -285,6 +301,7 @@ export default function CompactShipView(p: CompactShipViewProps) {
             vents={activeTile.vents}
             fightersOp={fightersOp}
             convertedBayFightersOp={convertedBayFightersOp}
+            officer={p.assignedOfficer}
           />
         </div>
       )}

@@ -70,20 +70,22 @@ export function StatValue({
 }
 
 /**
- * Matches a number with optional sign/decimal and optional %/x/° suffix,
- * e.g. "+100", "-40%", "0.22", "1.5x", "60°".
+ * Matches a number with optional sign/decimal, an optional range
+ * ("30-40") and an optional %/x/×/° suffix,
+ * e.g. "+100", "-40%", "0.22", "1.5x", "30-40%", "3×", "60°".
  */
 const NUMBER_TOKEN =
-  /[+-]?\d+(?:\.\d+)?(?:\s?(?:%|x|°))?|\(\+\d+(?:\.\d+)?\)/g
+  /[+-]?\d+(?:\.\d+)?(?:\s?[-–]\s?\d+(?:\.\d+)?)?(?:\s?(?:%|x|×|°))?|\(\+\d+(?:\.\d+)?\)/g
 
 /**
- * Splits prose into text/number segments, coloring every number amber-300.
- * With `negativeOrange`, negatively-signed numbers render orange-400 instead.
- * Used for hullmod descriptions so values stand out from the body text.
+ * Splits prose into text/number segments, coloring every number amber-300
+ * (or `numberClass`). With `negativeOrange`, negatively-signed numbers render
+ * orange-400 instead. Used for hullmod and skill descriptions so values stand
+ * out from the body text.
  */
 export function highlightNumbers(
   text: string,
-  opts: { negativeOrange?: boolean } = {}
+  opts: { negativeOrange?: boolean; numberClass?: string } = {}
 ): ReactNode {
   const out: ReactNode[] = []
   let last = 0
@@ -98,7 +100,7 @@ export function highlightNumbers(
         className={
           opts.negativeOrange && isNegative
             ? "text-orange-400"
-            : "text-amber-300"
+            : (opts.numberClass ?? "text-amber-300")
         }
       >
         {m[0]}

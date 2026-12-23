@@ -1,11 +1,21 @@
-import { Fragment, useState } from "react"
+import { Fragment, useEffect, useState } from "react"
+import { createPortal } from "react-dom"
 import {
   CAPTAIN_TIER_LADDERS,
   captainSkillRung,
   maxSkillsForOfficer,
   resolveSkillIconUrl
 } from "#/lib/officerParser"
-import type { officer, officerSkillMeta } from "#/types"
+import { highlightNumbers } from "#/lib/textColoring"
+import type {
+  officer,
+  officerSkillMeta,
+  skillEffectDescriptions
+} from "#/types"
+
+const NUMBER_CLASS = "text-yellow-300"
+const TOOLTIP_MAX_WIDTH = 512
+const VIEWPORT_MARGIN = 8
 
 const APTITUDE_ORDER = [
   "combat",
@@ -45,6 +55,43 @@ const APTITUDE_STYLE: Record<
   }
 }
 
+/** Effect lines from the generated skill data, falling back to the CSV blurb. */
+function SkillEffects({
+  skill,
+  effectById
+}: {
+  skill: officerSkillMeta
+  effectById: Record<string, skillEffectDescriptions>
+}) {
+  const effects = effectById[skill.id]
+  if (!effects) {
+    return (
+      <p className="mt-1 text-sm text-cyan-100/80 whitespace-pre-line leading-relaxed">
+        {highlightNumbers(skill.description, { numberClass: NUMBER_CLASS })}
+      </p>
+    )
+  }
+  return (
+    <div className="mt-1 text-sm text-cyan-100/80 leading-relaxed">
+      {effects.base.map((line) => (
+        <p key={line} className="whitespace-pre-line">
+          ⯈ {highlightNumbers(line, { numberClass: NUMBER_CLASS })}
+        </p>
+      ))}
+      {effects.elite.map((line) => (
+        <p key={line} className="whitespace-pre-line text-amber-200/80">
+          ⯈ ★ {highlightNumbers(line, { numberClass: NUMBER_CLASS })}
+        </p>
+      ))}
+    </div>
+  )
+}
+
+type HoveredSkill = {
+  skill: officerSkillMeta
+  rect: { left: number; top: number; width: number; height: number }
+}
+
 export default function CaptainSkillTree({
   skills,
   draft,
@@ -54,6 +101,7 @@ export default function CaptainSkillTree({
   aptitudeIcon,
   canElite,
   eliteMax,
+  effectById,
   onToggleSkill
 }: {
   skills: officerSkillMeta[]
@@ -66,9 +114,32 @@ export default function CaptainSkillTree({
   canElite: (id: string) => boolean
   /** Max elite skills, or null for unlimited (captains). */
   eliteMax: number | null
+  /** Gameplay effect lines per skill (falls back to the CSV description). */
+  effectById: Record<string, skillEffectDescriptions>
   onToggleSkill: (skill: officerSkillMeta) => void
 }) {
-  const [hoveredId, setHoveredId] = useState<string | null>(null)
+  const [hovered, setHovered] = useState<HoveredSkill | null>(null)
+
+  // The tooltip is pinned to the viewport, so close it when the page or the
+  // modal's scroll container moves under it.
+  useEffect(() => {
+    if (!hovered) return
+    const close = () => setHovered(null)
+    window.addEventListener("scroll", close, true)
+    window.addEventListener("resize", close)
+    return () => {
+      window.removeEventListener("scroll", close, true)
+      window.removeEventListener("resize", close)
+    }
+  }, [hovered])
+
+  const showTooltip = (skill: officerSkillMeta, el: HTMLElement) => {
+    const r = el.getBoundingClientRect()
+    setHovered({
+      skill,
+      rect: { left: r.left, top: r.top, width: r.width, height: r.height }
+    })
+  }
 
   // Skills whose .skill def hasn't loaded yet (or has no aptitude) fall
   // into "Other" so they never silently vanish from the tree.
@@ -88,6 +159,73 @@ export default function CaptainSkillTree({
     ...(ungrouped.length > 0 ? [{ apt: "other", skills: ungrouped }] : [])
   ]
 
+  // Tooltip lives in a portal so the modal's scroll container can't clip it.
+  const renderTooltip = () => {
+    if (!hovered || typeof document === "undefined") return null
+    const { skill, rect } = hovered
+    const width = Math.min(
+      TOOLTIP_MAX_WIDTH,
+      window.innerWidth - VIEWPORT_MARGIN * 2
+    )
+    const left = Math.min(
+      Math.max(VIEWPORT_MARGIN, rect.left + rect.width / 2 - width / 2),
+      window.innerWidth - width - VIEWPORT_MARGIN
+    )
+    const spaceAbove = rect.top - VIEWPORT_MARGIN * 2
+    const spaceBelow = window.innerHeight - rect.top - rect.height - VIEWPORT_MARGIN * 2
+    const below = spaceBelow >= spaceAbove
+    const position = below
+      ? { top: rect.top + rect.height + VIEWPORT_MARGIN }
+      : { bottom: window.innerHeight - rect.top + VIEWPORT_MARGIN }
+
+    const taken = draft.skills.includes(skill.id)
+    const elite = draft.eliteSkills.includes(skill.id)
+    const tierBlock = tierBlockReason(skill)
+    const locked = tierBlock !== null
+    const capped =
+      !taken && !locked && draft.skills.length >= maxSkillsForOfficer(draft)
+    const eliteCapped =
+      eliteMax != null &&
+      taken &&
+      !elite &&
+      draft.eliteSkills.length >= eliteMax
+    const disabled = capped || (locked && !taken)
+
+    return createPortal(
+      <div
+        style={{
+          left,
+          width,
+          maxHeight: Math.max(120, below ? spaceBelow : spaceAbove),
+          overflowY: "auto",
+          ...position
+        }}
+        className="fixed z-[999] border border-cyan-700 bg-gray-950 p-2 shadow-xl pointer-events-none"
+      >
+        <p className="text-sm text-cyan-100">{skill.name}</p>
+        {tierBlock ? (
+          <p className="text-xs text-red-300">{tierBlock}</p>
+        ) : elite ? (
+          <p className="text-xs text-amber-200/80">Elite — click to remove</p>
+        ) : taken ? (
+          <p className="text-xs text-cyan-200/60">
+            {!canElite(skill.id)
+              ? "No elite effect — click to remove"
+              : eliteCapped
+                ? "Elite full — click to remove"
+                : "Click to make elite"}
+          </p>
+        ) : (
+          !disabled && (
+            <p className="text-xs text-cyan-200/60">Click to select</p>
+          )
+        )}
+        <SkillEffects skill={skill} effectById={effectById} />
+      </div>,
+      document.body
+    )
+  }
+
   return (
     <div>
       <h3 className="text-cyan-200 text-sm mb-1">
@@ -103,7 +241,7 @@ export default function CaptainSkillTree({
       </h3>
       {skillError && <p className="text-xs text-red-300 mb-1">{skillError}</p>}
       <div className="flex flex-col gap-3">
-        {rows.map(({ apt, skills: row }, rowIndex) => {
+        {rows.map(({ apt, skills: row }) => {
           const style = APTITUDE_STYLE[apt]
           const icon = aptitudeIcon(apt)
           // Group the aptitude's skills into visual tier rungs,
@@ -118,10 +256,7 @@ export default function CaptainSkillTree({
                   )
                 }))
               : [{ rung: 0, skills: row }]
-          let flatIndex = -1
           const renderSkill = (skill: officerSkillMeta) => {
-            flatIndex += 1
-            const skillIndex = flatIndex
             const taken = draft.skills.includes(skill.id)
             const elite = draft.eliteSkills.includes(skill.id)
             const tierBlock = tierBlockReason(skill)
@@ -130,95 +265,58 @@ export default function CaptainSkillTree({
               !taken &&
               !locked &&
               draft.skills.length >= maxSkillsForOfficer(draft)
-            const eliteCapped =
-              eliteMax != null &&
-              taken &&
-              !elite &&
-              draft.eliteSkills.length >= eliteMax
             const disabled = capped || (locked && !taken)
             const skillIcon = resolveSkillIconUrl(skill.icon)
-            const hovered = hoveredId === skill.id
-                    return (
-                      <div key={skill.id} className="relative">
-                        <button
-                          type="button"
-                          disabled={disabled}
-                          title={skill.name}
-                          onClick={() => onToggleSkill(skill)}
-                          onMouseEnter={() => setHoveredId(skill.id)}
-                          onMouseLeave={() => setHoveredId(null)}
-                          onFocus={() => setHoveredId(skill.id)}
-                          onBlur={() => setHoveredId(null)}
-                          className={`relative block h-14 w-14 border-2 p-0.5 touch-manipulation ${
-                            taken
-                              ? `${style.takenRing} brightness-110`
-                              : "border-transparent opacity-100 hover:opacity-100 hover:border-cyan-700"
-                          } ${disabled && !taken ? "cursor-not-allowed opacity-100 saturate-20" : "cursor-pointer"} ${hovered && !disabled ? "brightness-125" : ""}`}
-                        >
-                          {skillIcon ? (
-                            <img
-                              src={skillIcon}
-                              alt={skill.name}
-                              draggable={false}
-                              loading="lazy"
-                              className="h-full w-full object-contain pointer-events-none"
-                            />
-                          ) : (
-                            <span className="block h-full w-full border border-cyan-800 bg-cyan-900/30" />
-                          )}
-                          {elite && (
-                            <span className="absolute -top-1 -right-1 text-amber-300 text-sm leading-none drop-shadow-[0_0_2px_black]">
-                              ★
-                            </span>
-                          )}
-                        </button>
-                        {hovered && (
-                          <div
-                            className={`absolute z-50 w-64 border border-cyan-700 bg-gray-950 p-2 shadow-xl pointer-events-none ${
-                              skillIndex < 2
-                                ? "left-0"
-                                : skillIndex > row.length - 3
-                                  ? "right-0"
-                                  : "left-1/2 -translate-x-1/2"
-                            } ${
-                              rowIndex === 0
-                                ? "top-full mt-2"
-                                : "bottom-full mb-2"
-                            }`}
-                          >
-                            <p className="text-sm text-cyan-100">
-                              {skill.name}
-                            </p>
-                            {tierBlock ? (
-                              <p className="text-xs text-red-300">
-                                {tierBlock}
-                              </p>
-                            ) : elite ? (
-                              <p className="text-xs text-amber-200/80">
-                                Elite — click to remove
-                              </p>
-                            ) : taken ? (
-                              <p className="text-xs text-cyan-200/60">
-                                {!canElite(skill.id)
-                                  ? "No elite effect — click to remove"
-                                  : eliteCapped
-                                    ? "Elite full — click to remove"
-                                    : "Click to make elite"}
-                              </p>
-                            ) : (
-                              !disabled && (
-                                <p className="text-xs text-cyan-200/60">
-                                  Click to select
-                                </p>
-                              )
-                            )}
-                            <p className="mt-1 text-xs text-cyan-100/80 whitespace-pre-line leading-relaxed">
-                              {skill.description}
-                            </p>
-                          </div>
-                        )}
-                      </div>
-                    )
+            const isHovered = hovered?.skill.id === skill.id
+            // Unattainable skills are dimmed rather than desaturated:
+            // unavailable 25%, available 75%, picked 100% + aptitude border.
+            const brightness = taken
+              ? "brightness-100"
+              : disabled
+                ? "brightness-25"
+                : isHovered
+                  ? "brightness-100"
+                  : "brightness-75"
+            return (
+              <div key={skill.id} className="relative">
+                <button
+                  type="button"
+                  // aria-disabled instead of disabled: a disabled button
+                  // swallows hover/focus, which would hide the effect tooltip
+                  // for unattainable skills.
+                  aria-disabled={disabled}
+                  title={skill.name}
+                  onClick={() => {
+                    if (disabled) return
+                    onToggleSkill(skill)
+                  }}
+                  onMouseEnter={(e) => showTooltip(skill, e.currentTarget)}
+                  onMouseLeave={() => setHovered(null)}
+                  onFocus={(e) => showTooltip(skill, e.currentTarget)}
+                  onBlur={() => setHovered(null)}
+                  className={`relative block h-14 w-14 border-2 p-0.5 touch-manipulation ${
+                    taken ? style.takenRing : "border-transparent hover:border-cyan-700"
+                  } ${brightness} ${disabled && !taken ? "cursor-not-allowed" : "cursor-pointer"}`}
+                >
+                  {skillIcon ? (
+                    <img
+                      src={skillIcon}
+                      alt={skill.name}
+                      draggable={false}
+                      loading="lazy"
+                      className="h-full w-full object-contain pointer-events-none"
+                    />
+                  ) : (
+                    <span className="block h-full w-full border border-cyan-800 bg-cyan-900/30" />
+                  )}
+                  {elite && (
+                    <span className="absolute -top-1 -right-1 text-amber-300 text-sm leading-none drop-shadow-[0_0_2px_black]">
+                      ★
+                    </span>
+                  )}
+                </button>
+              </div>
+            )
           }
           return (
             <div key={apt}>
@@ -249,6 +347,7 @@ export default function CaptainSkillTree({
           )
         })}
       </div>
+      {renderTooltip()}
     </div>
   )
 }

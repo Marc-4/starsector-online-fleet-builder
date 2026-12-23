@@ -10,6 +10,7 @@
     "generate:manifest": "node scripts/generate-manifest.mjs",
     "generate:dicts": "node scripts/generate-codec-dicts.mjs",
     "bench:hash": "node scripts/bench-fleet-hash.mjs",
+    "test": "vitest run",
     "generate-routes": "tsr generate",
     "build": "npm run generate:dicts && vite build",
     "preview": "vite preview",
@@ -51,7 +52,8 @@
     "@vitejs/plugin-react": "^6.0.1",
     "typescript": "^6.0.2",
     "vite": "^8.0.0",
-    "vite-plugin-svgr": "^5.2.0"
+    "vite-plugin-svgr": "^5.2.0",
+    "vitest": "^5.1.2"
   },
   "pnpm": {
     "onlyBuiltDependencies": [

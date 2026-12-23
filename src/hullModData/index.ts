@@ -882,7 +882,10 @@ export function getVentMult(ids: string[]): number {
 export const CR_MAX_REDUCTIONS: Record<string, number> = {
   faulty_auto: 5,
   degraded_life_support: 5,
-  increased_maintenance: 5
+  increased_maintenance: 5,
+  // Automated hulls take a 100% max-CR penalty in the player fleet; the
+  // Automated Ships captain skill is what offsets it (not modeled yet).
+  automated: 100
 }
 
 /** Total max-CR point reduction for a hullmod id list. */

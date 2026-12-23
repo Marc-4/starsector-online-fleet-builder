@@ -1,26 +1,33 @@
 import { useEffect, useMemo, useRef, useState } from "react"
+import { useWeaponMountInfo } from "#/hooks/useWeaponMountInfo"
+import { getEffectiveWeaponOp } from "#/hullModData"
 import {
   getAllHullMods,
   getAllWeaponStats,
   getAllWingStats,
   getHullModCost
 } from "#/lib/csvParser"
-import { getEffectiveWeaponOp } from "#/hullModData"
-import { useWeaponMountInfo } from "#/hooks/useWeaponMountInfo"
-import type { fleetEntry, hullMod, weaponStats, wingStats } from "#/types"
-import ShipDisplay from "./data_screen/shipDisplay"
+import { resolvePortraitUrl } from "#/lib/officerParser"
+import type { fleetEntry, hullMod, officer, weaponStats, wingStats } from "#/types"
 import CommonButton from "./commonBtn"
+import ShipDisplay from "./data_screen/shipDisplay"
 
 export default function SidebarShipTile({
   entry,
   removeOne,
   active = false,
-  onClick
+  onClick,
+  officer,
+  flagship = false
 }: {
   entry: fleetEntry
   active: boolean
   removeOne: (hullid: string) => void
   onClick: (entry: fleetEntry) => void
+  /** Commander assigned to this ship, shown as a badge. */
+  officer?: officer
+  /** Fleet captain's ship: marked with a star. */
+  flagship?: boolean
 }) {
   // Measure the tile so ships scale with it.
   const meta = entry.ship.meta
@@ -132,6 +139,16 @@ export default function SidebarShipTile({
         />
       </div>
       <h1 className="absolute left-1 max-w-[80%]  top-1 ss-cyan-title max-lg:text-xs text-lg">
+        {flagship && (
+          <span
+            role="img"
+            title="Fleet flagship"
+            aria-label="Fleet flagship"
+            className="text-amber-300 drop-shadow-[0_0_3px_black]"
+          >
+            ★{" "}
+          </span>
+        )}
         {!entry.ship.meta.hullName
           ? "N/A"
           : `${entry.ship.meta.hullName}-class`}
@@ -140,6 +157,15 @@ export default function SidebarShipTile({
         <p className="absolute left-1 max-lg:text-xs bottom-1 text-amber-300 ss-soft-text-shadow text-lg">
           {unspentOp} Unspent OP
         </p>
+      )}
+      {officer && (
+        <img
+          src={resolvePortraitUrl(officer.portrait)}
+          alt={`${officer.firstName} ${officer.lastName}`}
+          title={`${officer.firstName} ${officer.lastName} (${officer.level})`}
+          draggable={false}
+          className="absolute bottom-1 right-1 h-8 w-8 border border-cyan-700 object-cover"
+        />
       )}
       <CommonButton
         text="−"

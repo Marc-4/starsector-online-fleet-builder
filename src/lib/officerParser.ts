@@ -1,44 +1,97 @@
 import type {
+  completeShip,
   officer,
   officerNameEntry,
   officerPersonality,
   officerSkillDef,
   officerSkillMeta,
   officerType,
+  skillEffectDescriptions,
 } from "#/types"
 import { fetchCsvText, parseCsv } from "./csvParser"
+import { PORTRAIT_IDS } from "./fleetDicts"
 
 const DATA_BASE = `${import.meta.env.BASE_URL}data/`
 const BASE = import.meta.env.BASE_URL || "/"
 
+/** Fallback caps for officer types missing from the tables below. */
 export const OFFICER_MAX_LEVEL = 8
 export const OFFICER_MAX_SKILLS = 8
+/** Vanilla `officerMaxLevel`; Officer Training (captain skill) adds +1. */
+export const OFFICER_BASE_MAX_LEVEL = 5
+/** Vanilla `officerMaxEliteSkills`; Officer Training adds +1. */
+export const OFFICER_BASE_MAX_ELITE_SKILLS = 1
+/** Base officer cap (`Stats.OFFICER_MAX`); Officer Management adds +2. */
+export const OFFICER_FLEET_CAP = 8
+/** AI cores use their own pool, separate from the human officer cap. */
+export const AI_CORE_FLEET_CAP = 15
 export const OFFICER_TYPE_MAX_LEVEL: Record<officer["type"], number> = {
   captain: 15,
-  officer: 5,
-  "ai-core": 8,
+  officer: OFFICER_BASE_MAX_LEVEL,
+  // Alpha cores are level 7, Omega cores level 9 in vanilla.
+  "ai-core": 9,
 }
 
-/** Max level for an officer of the given type. Plain officers cap at 5. */
-export function maxLevelForType(type: officer["type"]): number {
-  return OFFICER_TYPE_MAX_LEVEL[type] ?? OFFICER_MAX_LEVEL
+/**
+ * Fleet-wide bonuses from the captain's skills:
+ * - Officer Management: +2 officer slots
+ * - Officer Training: +1 officer max level, +1 officer elite skill
+ * - Cybernetic Augmentation: +1 officer elite skill
+ */
+export type officerCaps = {
+  officerSlots: number
+  officerLevel: number
+  officerElite: number
+}
+export const BASE_OFFICER_CAPS: officerCaps = {
+  officerSlots: 0,
+  officerLevel: 0,
+  officerElite: 0,
+}
+export function officerCapsFromCaptain(
+  captain: officer | null | undefined
+): officerCaps {
+  const skills = new Set(captain?.skills ?? [])
+  return {
+    officerSlots: skills.has("officer_management") ? 2 : 0,
+    officerLevel: skills.has("officer_training") ? 1 : 0,
+    officerElite:
+      (skills.has("officer_training") ? 1 : 0) +
+      (skills.has("cybernetic_augmentation") ? 1 : 0),
+  }
+}
+
+/** Max level for an officer of the given type (captain skills can raise it). */
+export function maxLevelForType(
+  type: officer["type"],
+  caps: officerCaps = BASE_OFFICER_CAPS
+): number {
+  const base = OFFICER_TYPE_MAX_LEVEL[type] ?? OFFICER_MAX_LEVEL
+  return type === "officer" ? base + caps.officerLevel : base
 }
 export const OFFICER_TYPE_MAX_SKILLS: Record<officer["type"], number> = {
   captain: 15,
-  officer: 5,
-  "ai-core": 8,
+  officer: OFFICER_BASE_MAX_LEVEL,
+  "ai-core": 9,
 }
 
 /** Max skills for an officer of the given type (matches the level cap). */
-export function maxSkillsForType(type: officer["type"]): number {
-  return OFFICER_TYPE_MAX_SKILLS[type] ?? OFFICER_MAX_SKILLS
+export function maxSkillsForType(
+  type: officer["type"],
+  caps: officerCaps = BASE_OFFICER_CAPS
+): number {
+  const base = OFFICER_TYPE_MAX_SKILLS[type] ?? OFFICER_MAX_SKILLS
+  return type === "officer" ? base + caps.officerLevel : base
 }
 
 /** Selectable skill cap: officer level, bounded by the type cap. */
-export function maxSkillsForOfficer(officer: Pick<officer, "type" | "level">): number {
+export function maxSkillsForOfficer(
+  officer: Pick<officer, "type" | "level">,
+  caps: officerCaps = BASE_OFFICER_CAPS
+): number {
   return Math.min(
     Math.max(1, officer.level),
-    maxSkillsForType(officer.type ?? "officer"),
+    maxSkillsForType(officer.type ?? "officer", caps),
   )
 }
 export const OFFICER_SKILL_TIERS: Record<number, number> = {
@@ -186,7 +239,7 @@ const skillDefCache = new Map<string, Promise<officerSkillDef | null>>()
  *  e.g. `"scope":CUSTOM` -> `"scope":"CUSTOM"`. */
 function quoteBareSkillValues(s: string): string {
   return s.replace(
-    /("[A-Za-z0-9_]+"(\s*:\s*))(ALL_SHIPS|ALL_COMBAT_SHIPS|PILOTED_SHIP|FLEET|CHARACTER|CUSTOM|SHIP)(?=[\s,\}\]])/g,
+    /("[A-Za-z0-9_]+"(\s*:\s*))(ALL_SHIPS|ALL_COMBAT_SHIPS|PILOTED_SHIP|FLEET|CHARACTER|CUSTOM|SHIP)(?=[\s,\]}]])/g,
     `$1"$3"`,
   )
 }
@@ -239,6 +292,23 @@ export function getOfficerSkillDef(id: string): Promise<officerSkillDef | null> 
   return pending
 }
 
+let skillDescriptionsCache: Promise<
+  Record<string, skillEffectDescriptions>
+> | null = null
+/** Gameplay effect lines per skill, generated from the game's skill sources. */
+export function getAllSkillEffectDescriptions(): Promise<
+  Record<string, skillEffectDescriptions>
+> {
+  if (!skillDescriptionsCache) {
+    skillDescriptionsCache = fetch(
+      `${DATA_BASE}characters/skills/skill_descriptions.json`,
+    )
+      .then((res) => (res.ok ? res.json() : {}))
+      .catch(() => ({}))
+  }
+  return skillDescriptionsCache
+}
+
 /** Public URL for a skill icon. CSV stores e.g. `graphics/icons/skills/x.png`, served as webp. */
 export function resolveSkillIconUrl(icon: string | null | undefined): string | null {
   const s = (icon ?? "").trim()
@@ -249,54 +319,39 @@ export function resolveSkillIconUrl(icon: string | null | undefined): string | n
 
 // ---- portraits ----
 
-export const PORTRAIT_GROUPS: { label: string; prefix: string }[] = [
-  { label: "Standard", prefix: "portrait" },
-  { label: "Hegemony", prefix: "portrait_hegemony" },
-  { label: "Diktat", prefix: "portrait_diktat" },
-  { label: "League", prefix: "portrait_league" },
-  { label: "Luddic", prefix: "portrait_luddic" },
-  { label: "Pirates", prefix: "portrait_pirate" },
-  { label: "Mercenary", prefix: "portrait_mercenary" },
-  { label: "Corporate", prefix: "portrait_corporate" },
-  { label: "AI", prefix: "portrait_ai" },
-]
+/** Portrait files come from the generated game-data table, refreshed by
+ *  `npm run generate:dicts`, so no hand-maintained filename list is needed. */
+function portraitGroup(file: string): string {
+  const groups: [prefix: string, label: string][] = [
+    ["portrait_ai", "AI"],
+    ["portrait_hegemony", "Hegemony"],
+    ["portrait_diktat", "Diktat"],
+    ["portrait_league", "League"],
+    ["portrait_luddic", "Luddic"],
+    ["portrait_pirate", "Pirates"],
+    ["portrait_mercenary", "Mercenary"],
+    ["portrait_corporate", "Corporate"],
+  ]
+  for (const [prefix, label] of groups) {
+    if (file.startsWith(prefix)) return label
+  }
+  return "Standard"
+}
 
 export function resolvePortraitUrl(file: string): string {
   const clean = file.replace(/^portraits\//, "")
   return `${BASE}portraits/${clean}`
 }
 
-/** Portrait filenames grouped for the picker. Served from `public/portraits/`.
- *  A manifest would be ideal; until then this curates the known vanilla set
- *  so the modal can render without directory listing. */
+/** Portrait filenames grouped for the picker. Served from `public/portraits/`. */
 export function getPortraitChoices(): { file: string; url: string; group: string }[] {
-  const files: { file: string; group: string }[] = []
-  const push = (file: string, group: string) => files.push({ file, group })
-  for (let i = 12; i <= 49; i++) {
-    if (i === 19) continue
-    push(`portrait${i}.png`, "Standard")
-  }
-  const ranges: [string, string, number, number][] = [
-    ["portrait_hegemony", "Hegemony", 1, 17],
-    ["portrait_diktat", "Diktat", 1, 16],
-    ["portrait_league", "League", 0, 14],
-    ["portrait_luddic", "Luddic", 0, 16],
-    ["portrait_pirate", "Pirates", 1, 22],
-    ["portrait_mercenary", "Mercenary", 1, 8],
-    ["portrait_corporate", "Corporate", 1, 11],
-  ]
-  for (const [prefix, group, from, to] of ranges) {
-    for (let i = from; i <= to; i++) {
-      push(`${prefix}${String(i).padStart(2, "0")}.png`, group)
-    }
-  }
-  push("portrait_ai1.png", "AI")
-  push("portrait_ai1b.png", "AI")
-  push("portrait_ai2.png", "AI")
-  push("portrait_ai2b.png", "AI")
-  push("portrait_ai3.png", "AI")
-  push("portrait_ai3b.png", "AI")
-  return files.map((f) => ({ ...f, url: resolvePortraitUrl(f.file) }))
+  return PORTRAIT_IDS.filter(
+    (file) => !file.startsWith("portrait_generic"),
+  ).map((file) => ({
+    file,
+    group: portraitGroup(file),
+    url: resolvePortraitUrl(file),
+  }))
 }
 
 export function randomPortrait(rand: () => number = Math.random): string {
@@ -407,9 +462,10 @@ export function captainTierBlockReason(opts: {
 export async function canPickSkill(
   officer: officer,
   skill: officerSkillMeta,
+  caps: officerCaps = BASE_OFFICER_CAPS,
 ): Promise<string | null> {
   if (officer.skills.includes(skill.id)) return "Skill already taken"
-  const maxSkills = maxSkillsForOfficer(officer)
+  const maxSkills = maxSkillsForOfficer(officer, caps)
   if (officer.skills.length >= maxSkills) return `Max ${maxSkills} skills`
   const pickable =
     officer.type === "captain"
@@ -435,4 +491,93 @@ export async function canPickSkill(
     })
   }
   return null
+}
+
+// ---- type switching / limits ----
+
+/** Elite-skill cap for a commander type (captain skills can raise officers). */
+export function maxEliteSkillsForType(
+  type: officerType,
+  caps: officerCaps = BASE_OFFICER_CAPS
+): number {
+  if (type === "captain") return Number.POSITIVE_INFINITY
+  if (type === "officer") return OFFICER_BASE_MAX_ELITE_SKILLS + caps.officerElite
+  return OFFICER_BASE_MAX_ELITE_SKILLS
+}
+
+export function getAiPortraits(): string[] {
+  return getPortraitChoices()
+    .filter((p) => p.group === "AI")
+    .map((p) => p.file)
+}
+
+export function isAiPortrait(file: string | undefined): boolean {
+  return !!file && getAiPortraits().includes(file)
+}
+
+export function randomAiPortrait(rand: () => number = Math.random): string {
+  const portraits = getAiPortraits()
+  return portraits.length ? pick(portraits, rand) : "portrait_ai1.png"
+}
+
+/**
+ * Clamp a commander to a type's caps: level, skill count and elite count.
+ * Keeps elite skills that are no longer taken out of the list. Name, portrait
+ * and fixed fields (personality) are left to the caller, which may need async
+ * data to reroll them.
+ */
+export function normalizeOfficerType(
+  draft: officer,
+  type: officerType,
+  caps: officerCaps = BASE_OFFICER_CAPS
+): officer {
+  const level = Math.min(Math.max(1, draft.level), maxLevelForType(type, caps))
+  const cap = Math.min(
+    Math.max(1, level),
+    maxSkillsForType(type, caps)
+  )
+  const skills = draft.skills.slice(0, cap)
+  const maxElite = maxEliteSkillsForType(type, caps)
+  const eliteSkills = draft.eliteSkills
+    .filter((s) => skills.includes(s))
+    .slice(0, Number.isFinite(maxElite) ? maxElite : undefined)
+  return {
+    ...draft,
+    type,
+    level,
+    skills,
+    eliteSkills,
+    ...(type === "ai-core" ? { personality: "reckless" } : {}),
+  }
+}
+
+/** Automated hulls cannot take on human crew, so they need an AI core. */
+export function isAutomatedShip(ship: Pick<completeShip, "meta" | "stats">): boolean {
+  if ((ship.meta.builtInMods ?? []).includes("automated")) return true
+  const tags = Array.isArray(ship.stats.tags) ? ship.stats.tags : []
+  return tags.some((t) => String(t).toLowerCase() === "automated")
+}
+
+/** Reason a commander type cannot command this ship, or null when allowed. */
+export function commanderTypeError(
+  type: officerType,
+  ship: Pick<completeShip, "meta" | "stats"> | undefined
+): string | null {
+  if (!ship) return null
+  if (type === "captain") return "Captains command the fleet, not a ship"
+  if (isAutomatedShip(ship) && type !== "ai-core")
+    return "Automated ships require an AI core commander"
+  return null
+}
+
+/** Roster slots used by a commander: AI cores and humans use separate pools. */
+export function officerPoolOf(type: officerType): "ai" | "human" {
+  return type === "ai-core" ? "ai" : "human"
+}
+
+export function officerPoolCap(
+  pool: "ai" | "human",
+  caps: officerCaps = BASE_OFFICER_CAPS
+): number {
+  return pool === "ai" ? AI_CORE_FLEET_CAP : OFFICER_FLEET_CAP + caps.officerSlots
 }

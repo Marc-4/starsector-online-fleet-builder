@@ -1,4 +1,6 @@
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react"
+import { useWeaponMountInfo } from "#/hooks/useWeaponMountInfo"
+import { getEffectiveWeaponOp } from "#/hullModData"
 import {
   getAllHullMods,
   getAllShipStats,
@@ -6,22 +8,33 @@ import {
   getAllWingStats,
   getHullModCost
 } from "#/lib/csvParser"
-import type { hullMod, weaponStats, wingStats } from "#/types"
 import {
-  decodeFleetEntries,
+  decodeFleet,
   encodeFleetToHash,
   hydrateFleet
 } from "#/lib/fleetCodec"
 import { getMaxCapsVents } from "#/lib/fluxLimits"
-import { getEffectiveWeaponOp } from "#/hullModData"
+import {
+  type officerCaps,
+  officerCapsFromCaptain,
+  officerPoolCap,
+  officerPoolOf
+} from "#/lib/officerParser"
 import { getAllShips } from "#/lib/shipParser"
-import { useWeaponMountInfo } from "#/hooks/useWeaponMountInfo"
-import type { fleetEntry, officer } from "#/types"
+import type {
+  fleetDoc,
+  fleetEntry,
+  hullMod,
+  officer,
+  weaponStats,
+  wingStats
+} from "#/types"
 import AddShipButton from "./addShipBtn"
 import ActiveShipPanel from "./data_screen/activeShipPanel"
 import OfficerPortrait from "./data_screen/officerPortrait"
 import FleetStats from "./fleetStats"
 import OfficerSelectionModal from "./modals/officerSelectionModal"
+import OfficerRosterPanel from "./officerRosterPanel"
 import SidebarShipTile from "./SidebarShipTile"
 import Spinner from "./spinner"
 
@@ -34,32 +47,73 @@ const HULL_SIZE_ORDER: Record<string, number> = {
   FIGHTER: 4
 }
 
+const EMPTY_DOC: fleetDoc = { fleet: [], officers: [], captain: null }
+
+/** Cap check shared by the roster and the officer modal (defense in depth). */
+function officerFitsPool(
+  officers: officer[],
+  draft: officer,
+  caps: officerCaps
+): boolean {
+  if (draft.type === "captain") return true
+  const existing = officers.find((o) => o.id === draft.id)
+  const pool = officerPoolOf(draft.type)
+  if (existing && officerPoolOf(existing.type) === pool) return true
+  const used = officers.filter(
+    (o) => o.type !== "captain" && officerPoolOf(o.type) === pool
+  ).length
+  return used < officerPoolCap(pool, caps)
+}
+
 export default function Screen({ children }: { children?: ReactNode }) {
   const gridRef = useRef<HTMLDivElement>(null)
   const [grid, setGrid] = useState<{ rows: number; cols: number } | null>(null)
   const [bgImage, setBgImage] = useState("")
   const [bgLoaded, setBgLoaded] = useState(false)
   const ready = bgLoaded && grid
-  const [fleet, setFleet] = useState<fleetEntry[]>([])
-  const [activeTile, setActiveTile] = useState<fleetEntry>()
-  const [captain, setCaptain] = useState<officer | null>(null)
+  const [doc, setDoc] = useState<fleetDoc>(EMPTY_DOC)
+  const { fleet, officers, captain, flagshipId } = doc
+  const [activeTileId, setActiveTileId] = useState<string>()
   const [showCaptain, setShowCaptain] = useState(false)
+  const [rosterEditor, setRosterEditor] = useState<{
+    officer: officer | null
+  } | null>(null)
   const prevFleetLenRef = useRef(0)
 
+  /** Officer caps granted by the captain's skills. */
+  const caps = useMemo(() => officerCapsFromCaptain(captain), [captain])
+  const activeTile = useMemo(
+    () => fleet.find((e) => e.id === activeTileId),
+    [fleet, activeTileId]
+  )
+  const activeOfficer = useMemo(
+    () =>
+      activeTile?.assignedOfficerId
+        ? officers.find((o) => o.id === activeTile.assignedOfficerId)
+        : undefined,
+    [activeTile, officers]
+  )
+  const flagship = useMemo(
+    () => fleet.find((e) => e.id === flagshipId),
+    [fleet, flagshipId]
+  )
+
   useEffect(() => {
-    if (activeTile && !fleet.some((e) => e.id === activeTile.id)) {
-      setActiveTile(
-        prevFleetLenRef.current === 0 && fleet.length > 0 ? fleet[0] : undefined
-      )
-    } else if (
-      prevFleetLenRef.current === 0 &&
+    if (
+      !activeTileId &&
       fleet.length > 0 &&
-      !activeTile
+      prevFleetLenRef.current === 0
     ) {
-      setActiveTile(fleet[0])
+      setActiveTileId(fleet[0].id)
+    } else if (
+      activeTileId &&
+      !fleet.some((e) => e.id === activeTileId)
+    ) {
+      setActiveTileId(undefined)
     }
     prevFleetLenRef.current = fleet.length
-  }, [fleet, activeTile])
+  }, [fleet, activeTileId])
+
   const sortedFleet = useMemo(
     () =>
       [...fleet].sort((a, b) => {
@@ -114,7 +168,11 @@ export default function Screen({ children }: { children?: ReactNode }) {
         sum +
         getEffectiveWeaponOp(
           base,
-          [...(entry.ship.meta.builtInMods ?? []), ...(entry.hullmods ?? []), ...(entry.smods ?? [])],
+          [
+            ...(entry.ship.meta.builtInMods ?? []),
+            ...(entry.hullmods ?? []),
+            ...(entry.smods ?? [])
+          ],
           { weaponId: wid, size: info.size, mountType: info.mountType }
         )
       )
@@ -131,31 +189,56 @@ export default function Screen({ children }: { children?: ReactNode }) {
       const mod = hullModById.get(id)
       return sum + (mod ? getHullModCost(mod, hullSize) : 0)
     }, 0)
-  const syncHash = (next: fleetEntry[]) => {
-    if (next.length === 0) {
+
+  const syncHash = (next: fleetDoc) => {
+    const empty =
+      next.fleet.length === 0 &&
+      next.officers.length === 0 &&
+      next.captain === null &&
+      !next.flagshipId
+    if (empty) {
       history.replaceState(
         null,
         "",
         window.location.pathname + window.location.search
       )
-    } else {
-      const hash = encodeFleetToHash(next)
-      // use replaceState to avoid triggering hashchange which would re-hydrate
-      // with new random ids and break activeTile identity (subsequent +/- would miss)
-      history.replaceState(
-        null,
-        "",
-        `${window.location.pathname}${window.location.search}#fleet=${hash}`
-      )
+      return
     }
+    const hash = encodeFleetToHash(
+      next.fleet,
+      next.officers,
+      next.captain,
+      next.flagshipId
+    )
+    // use replaceState to avoid triggering hashchange which would re-hydrate
+    // with new random ids and break activeTile identity
+    history.replaceState(
+      null,
+      "",
+      `${window.location.pathname}${window.location.search}#fleet=${hash}`
+    )
+  }
+
+  /** Single mutation path: every doc change re-encodes the URL hash. */
+  const updateDoc = (fn: (prev: fleetDoc) => fleetDoc) => {
+    setDoc((prev) => {
+      const next = fn(prev)
+      if (next === prev) return prev
+      syncHash(next)
+      return next
+    })
   }
 
   const removeOne = (id: string) => {
-    const next = fleet.filter((e) => e.id !== id)
-    if (next.length === fleet.length) return
-    if (activeTile?.id === id) setActiveTile(undefined)
-    setFleet(next)
-    syncHash(next)
+    updateDoc((prev) => {
+      if (!prev.fleet.some((e) => e.id === id)) return prev
+      return {
+        ...prev,
+        fleet: prev.fleet.filter((e) => e.id !== id),
+        flagshipId: prev.flagshipId === id ? undefined : prev.flagshipId
+      }
+    })
+    setActiveTileId((prev) => (prev === id ? undefined : prev))
   }
 
   useEffect(() => {
@@ -167,13 +250,26 @@ export default function Screen({ children }: { children?: ReactNode }) {
         getAllShipStats()
       ])
       if (cancelled) return
-      const entries = decodeFleetEntries(window.location.hash)
-      if (entries) setFleet(hydrateFleet(entries, ships, stats))
-      onHash = () => {
-        const next = decodeFleetEntries(window.location.hash)
-        if (next) setFleet(hydrateFleet(next, ships, stats))
-        else setFleet([])
+      const decodeIntoDoc = (hash: string) => {
+        const decoded = decodeFleet(hash)
+        if (!decoded) return setDoc(EMPTY_DOC)
+        const hydrated = hydrateFleet(
+          decoded.entries,
+          ships,
+          stats,
+          decoded.officers,
+          decoded.captain,
+          decoded.flagshipIndex
+        )
+        setDoc({
+          fleet: hydrated.fleet,
+          officers: hydrated.officers,
+          captain: hydrated.captain,
+          flagshipId: hydrated.flagshipId
+        })
       }
+      if (window.location.hash) decodeIntoDoc(window.location.hash)
+      onHash = () => decodeIntoDoc(window.location.hash)
       window.addEventListener("hashchange", onHash)
     })()
     return () => {
@@ -199,8 +295,7 @@ export default function Screen({ children }: { children?: ReactNode }) {
   }, [])
 
   const onTileClick = (entry: fleetEntry) => {
-    if (activeTile?.id === entry.id) setActiveTile(undefined)
-    else setActiveTile(entry)
+    setActiveTileId((prev) => (prev === entry.id ? undefined : entry.id))
   }
 
   const updateEntry = (
@@ -216,148 +311,52 @@ export default function Screen({ children }: { children?: ReactNode }) {
         | "fighters"
         | "hullmods"
         | "smods"
-        | "assignedOfficer"
+        | "assignedOfficerId"
       >
     >
   ) => {
-    setFleet((prev) => {
-      const next = prev.map((e) => (e.id === id ? { ...e, ...patch } : e))
-      syncHash(next)
-      return next
-    })
-    setActiveTile((prev) => (prev?.id === id ? { ...prev, ...patch } : prev))
+    updateDoc((prev) => ({
+      ...prev,
+      fleet: prev.fleet.map((e) => (e.id === id ? { ...e, ...patch } : e))
+    }))
   }
 
-  const onCapacitorsIncrement = (e?: React.MouseEvent) => {
+  const adjustFluxStat = (kind: "capacitors" | "vents", step: number) => {
     if (!activeTile) return
-    const step = e?.shiftKey ? 5 : 1
     const id = activeTile.id
-    const max = getMaxCapsVents(activeTile.ship.meta.hullSize)
-    const availableOp = activeTile.ship.stats["ordnance points"]
-    setFleet((prev) => {
-      const idx = prev.findIndex((p) => p.id === id)
+    updateDoc((prev) => {
+      const idx = prev.fleet.findIndex((p) => p.id === id)
       if (idx === -1) return prev
-      const cur = prev[idx].capacitors
-      if (cur >= max) return prev
-      const nxt = Math.min(max, cur + step)
+      const entry = prev.fleet[idx]
+      const max = getMaxCapsVents(entry.ship.meta.hullSize)
+      const current = kind === "capacitors" ? entry.capacitors : entry.vents
+      const next = Math.max(0, Math.min(max, current + step))
+      if (next === current) return prev
+      const availableOp = entry.ship.stats["ordnance points"]
+      const otherFlux =
+        kind === "capacitors" ? entry.vents : entry.capacitors
       const loadoutOp =
-        weaponsOpOf(prev[idx].weapons, prev[idx]) +
-        fightersOpOf(prev[idx].fighters) +
-        hullmodsOpOf(prev[idx].hullmods, prev[idx].ship.meta.hullSize)
-      const clamped = Math.min(
-        nxt,
-        availableOp - (prev[idx].vents ?? 0) - loadoutOp
-      )
-      if (clamped <= cur) return prev
-      const next = [...prev]
-      next[idx] = { ...next[idx], capacitors: clamped }
-      syncHash(next)
-      return next
-    })
-    setActiveTile((prev) => {
-      if (!prev || prev.id !== id) return prev
-      if (prev.capacitors >= max) return prev
-      const nxt = Math.min(max, prev.capacitors + step)
-      const clamped = Math.min(
-        nxt,
-        availableOp -
-          prev.vents -
-          weaponsOpOf(prev.weapons, prev) -
-          fightersOpOf(prev.fighters) -
-          hullmodsOpOf(prev.hullmods, prev.ship.meta.hullSize)
-      )
-      return clamped <= prev.capacitors
-        ? prev
-        : { ...prev, capacitors: clamped }
+        weaponsOpOf(entry.weapons, entry) +
+        fightersOpOf(entry.fighters) +
+        hullmodsOpOf(entry.hullmods, entry.ship.meta.hullSize)
+      const clamped =
+        step > 0
+          ? Math.min(next, availableOp - otherFlux - loadoutOp)
+          : next
+      if (clamped <= current) return prev
+      const fleetNext = [...prev.fleet]
+      fleetNext[idx] = { ...entry, [kind]: clamped }
+      return { ...prev, fleet: fleetNext }
     })
   }
-  const onCapacitorsDecrement = (e?: React.MouseEvent) => {
-    if (!activeTile) return
-    const step = e?.shiftKey ? 5 : 1
-    const id = activeTile.id
-    setFleet((prev) => {
-      const idx = prev.findIndex((p) => p.id === id)
-      if (idx === -1) return prev
-      const cur = prev[idx].capacitors
-      if (cur <= 0) return prev
-      const nxt = Math.max(0, cur - step)
-      if (nxt === cur) return prev
-      const next = [...prev]
-      next[idx] = { ...next[idx], capacitors: nxt }
-      syncHash(next)
-      return next
-    })
-    setActiveTile((prev) => {
-      if (!prev || prev.id !== id) return prev
-      if (prev.capacitors <= 0) return prev
-      const nxt = Math.max(0, prev.capacitors - step)
-      return nxt === prev.capacitors ? prev : { ...prev, capacitors: nxt }
-    })
-  }
-  const onVentsIncrement = (e?: React.MouseEvent) => {
-    if (!activeTile) return
-    const step = e?.shiftKey ? 5 : 1
-    const id = activeTile.id
-    const max = getMaxCapsVents(activeTile.ship.meta.hullSize)
-    const availableOp = activeTile.ship.stats["ordnance points"]
-    setFleet((prev) => {
-      const idx = prev.findIndex((p) => p.id === id)
-      if (idx === -1) return prev
-      const cur = prev[idx].vents
-      if (cur >= max) return prev
-      const nxt = Math.min(max, cur + step)
-      const loadoutOp =
-        weaponsOpOf(prev[idx].weapons, prev[idx]) +
-        fightersOpOf(prev[idx].fighters) +
-        hullmodsOpOf(prev[idx].hullmods, prev[idx].ship.meta.hullSize)
-      const clamped = Math.min(
-        nxt,
-        availableOp - (prev[idx].capacitors ?? 0) - loadoutOp
-      )
-      if (clamped <= cur) return prev
-      const next = [...prev]
-      next[idx] = { ...next[idx], vents: clamped }
-      syncHash(next)
-      return next
-    })
-    setActiveTile((prev) => {
-      if (!prev || prev.id !== id) return prev
-      if (prev.vents >= max) return prev
-      const nxt = Math.min(max, prev.vents + step)
-      const clamped = Math.min(
-        nxt,
-        availableOp -
-          prev.capacitors -
-          weaponsOpOf(prev.weapons, prev) -
-          fightersOpOf(prev.fighters) -
-          hullmodsOpOf(prev.hullmods, prev.ship.meta.hullSize)
-      )
-      return clamped <= prev.vents ? prev : { ...prev, vents: clamped }
-    })
-  }
-  const onVentsDecrement = (e?: React.MouseEvent) => {
-    if (!activeTile) return
-    const step = e?.shiftKey ? 5 : 1
-    const id = activeTile.id
-    setFleet((prev) => {
-      const idx = prev.findIndex((p) => p.id === id)
-      if (idx === -1) return prev
-      const cur = prev[idx].vents
-      if (cur <= 0) return prev
-      const nxt = Math.max(0, cur - step)
-      if (nxt === cur) return prev
-      const next = [...prev]
-      next[idx] = { ...next[idx], vents: nxt }
-      syncHash(next)
-      return next
-    })
-    setActiveTile((prev) => {
-      if (!prev || prev.id !== id) return prev
-      if (prev.vents <= 0) return prev
-      const nxt = Math.max(0, prev.vents - step)
-      return nxt === prev.vents ? prev : { ...prev, vents: nxt }
-    })
-  }
+  const onCapacitorsIncrement = (e?: React.MouseEvent) =>
+    adjustFluxStat("capacitors", e?.shiftKey ? 5 : 1)
+  const onCapacitorsDecrement = (e?: React.MouseEvent) =>
+    adjustFluxStat("capacitors", e?.shiftKey ? -5 : -1)
+  const onVentsIncrement = (e?: React.MouseEvent) =>
+    adjustFluxStat("vents", e?.shiftKey ? 5 : 1)
+  const onVentsDecrement = (e?: React.MouseEvent) =>
+    adjustFluxStat("vents", e?.shiftKey ? -5 : -1)
 
   const onCustomNameChange = (value: string) => {
     if (!activeTile) return
@@ -380,10 +379,72 @@ export default function Screen({ children }: { children?: ReactNode }) {
     if (!activeTile) return
     updateEntry(activeTile.id, { smods })
   }
-  const onOfficerChange = (officer: fleetEntry["assignedOfficer"]) => {
-    if (!activeTile) return
-    updateEntry(activeTile.id, { assignedOfficer: officer })
+
+  /** Save a commander for a ship, moving it off any other ship. */
+  const saveShipOfficer = (shipId: string, draft: officer) => {
+    updateDoc((prev) => {
+      if (!officerFitsPool(prev.officers, draft, caps)) return prev
+      const exists = prev.officers.some((o) => o.id === draft.id)
+      const officersNext = exists
+        ? prev.officers.map((o) => (o.id === draft.id ? draft : o))
+        : [...prev.officers, draft]
+      const fleetNext = prev.fleet.map((e) => {
+        if (e.id === shipId) return { ...e, assignedOfficerId: draft.id }
+        if (e.assignedOfficerId === draft.id)
+          return { ...e, assignedOfficerId: undefined }
+        return e
+      })
+      return { ...prev, officers: officersNext, fleet: fleetNext }
+    })
   }
+  const unassignShipOfficer = (shipId: string) => {
+    updateEntry(shipId, { assignedOfficerId: undefined })
+  }
+  const saveRosterOfficer = (draft: officer) => {
+    updateDoc((prev) => {
+      if (!officerFitsPool(prev.officers, draft, caps)) return prev
+      const exists = prev.officers.some((o) => o.id === draft.id)
+      return {
+        ...prev,
+        officers: exists
+          ? prev.officers.map((o) => (o.id === draft.id ? draft : o))
+          : [...prev.officers, draft]
+      }
+    })
+  }
+  const deleteOfficer = (officerId: string) => {
+    updateDoc((prev) => ({
+      ...prev,
+      officers: prev.officers.filter((o) => o.id !== officerId),
+      fleet: prev.fleet.map((e) =>
+        e.assignedOfficerId === officerId
+          ? { ...e, assignedOfficerId: undefined }
+          : e
+      )
+    }))
+  }
+  const saveCaptain = (next: officer | null) => {
+    updateDoc((prev) => ({
+      ...prev,
+      captain: next,
+      // A removed captain can't command a flagship.
+      flagshipId: next ? prev.flagshipId : undefined
+    }))
+  }
+  /** Assign the captain to a ship (or clear it with undefined). */
+  const saveFlagship = (shipId: string | undefined) => {
+    updateDoc((prev) => ({
+      ...prev,
+      flagshipId:
+        shipId && prev.fleet.some((e) => e.id === shipId) ? shipId : undefined
+    }))
+  }
+  const removeRosterEditorOfficer = () => {
+    if (!rosterEditor?.officer) return
+    deleteOfficer(rosterEditor.officer.id)
+    setRosterEditor(null)
+  }
+
   const onStrip = () => {
     if (!activeTile) return
     updateEntry(activeTile.id, {
@@ -455,8 +516,21 @@ export default function Screen({ children }: { children?: ReactNode }) {
                 {captain.firstName} {captain.lastName} · {captain.level}
               </span>
             )}
+            {flagship && (
+              <span className="text-[10px] text-amber-300 text-center">
+                ★ {flagship.ship.meta.hullName}
+              </span>
+            )}
           </div>
-          <FleetStats fleet={fleet} />
+          <OfficerRosterPanel
+            officers={officers}
+            fleet={fleet}
+            caps={caps}
+            onEdit={(o) => setRosterEditor({ officer: o })}
+            onCreate={() => setRosterEditor({ officer: null })}
+            onDelete={deleteOfficer}
+          />
+          <FleetStats fleet={fleet} officers={officers} />
         </div>
         {sortedFleet.map((entry) => (
           <div
@@ -465,8 +539,14 @@ export default function Screen({ children }: { children?: ReactNode }) {
           >
             <SidebarShipTile
               onClick={onTileClick}
-              active={activeTile?.id === entry.id}
+              active={activeTileId === entry.id}
               entry={entry}
+              flagship={entry.id === flagshipId}
+              officer={
+                entry.assignedOfficerId
+                  ? officers.find((o) => o.id === entry.assignedOfficerId)
+                  : undefined
+              }
               removeOne={removeOne}
             />
           </div>
@@ -482,7 +562,16 @@ export default function Screen({ children }: { children?: ReactNode }) {
             onClick={() => setShowCaptain(true)}
           />
         </div>
-        <FleetStats fleet={fleet} compact />
+        <FleetStats fleet={fleet} officers={officers} compact />
+        <OfficerRosterPanel
+          compact
+          officers={officers}
+          fleet={fleet}
+          caps={caps}
+          onEdit={(o) => setRosterEditor({ officer: o })}
+          onCreate={() => setRosterEditor({ officer: null })}
+          onDelete={deleteOfficer}
+        />
       </div>
       <div
         ref={gridRef}
@@ -499,20 +588,42 @@ export default function Screen({ children }: { children?: ReactNode }) {
             <OfficerSelectionModal
               captainMode
               officer={captain}
+              caps={caps}
+              ships={fleet}
+              flagshipId={flagshipId}
+              onFlagshipChange={saveFlagship}
               onClose={() => setShowCaptain(false)}
               onSave={(officer) => {
-                setCaptain(officer)
+                saveCaptain(officer)
                 setShowCaptain(false)
               }}
               onRemove={() => {
-                setCaptain(null)
+                saveCaptain(null)
                 setShowCaptain(false)
               }}
+            />
+          )}
+          {rosterEditor && (
+            <OfficerSelectionModal
+              officer={rosterEditor.officer}
+              roster={officers}
+              caps={caps}
+              onClose={() => setRosterEditor(null)}
+              onSave={(officer) => {
+                saveRosterOfficer(officer)
+                setRosterEditor(null)
+              }}
+              onRemove={
+                rosterEditor.officer ? removeRosterEditorOfficer : undefined
+              }
             />
           )}
           {activeTile && (
             <ActiveShipPanel
               activeTile={activeTile}
+              officer={activeOfficer}
+              roster={officers}
+              caps={caps}
               onCapacitorsIncrement={onCapacitorsIncrement}
               onCapacitorsDecrement={onCapacitorsDecrement}
               onVentsIncrement={onVentsIncrement}
@@ -522,7 +633,8 @@ export default function Screen({ children }: { children?: ReactNode }) {
               onFightersChange={onFightersChange}
               onHullmodsChange={onHullmodsChange}
               onSmodsChange={onSmodsChange}
-              onOfficerChange={onOfficerChange}
+              onOfficerSave={(o) => saveShipOfficer(activeTile.id, o)}
+              onOfficerRemove={() => unassignShipOfficer(activeTile.id)}
               onStrip={onStrip}
             />
           )}

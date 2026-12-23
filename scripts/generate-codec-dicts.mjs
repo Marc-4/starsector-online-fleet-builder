@@ -120,10 +120,56 @@ try {
   /* ignore */
 }
 
+// --- officer skills: skill_data.csv ids ---
+const skillIds = []
+try {
+  const rows = parseCsv(await readFile(path.join(dataDir, "characters/skills/skill_data.csv"), "utf8"))
+  const header = rows[0].map((h) => h.trim().toLowerCase())
+  const idCol = header.indexOf("id")
+  if (idCol >= 0) {
+    for (const r of rows.slice(1)) {
+      const id = r[idCol]?.trim()
+      if (id && !id.startsWith("#")) skillIds.push(id)
+    }
+  }
+} catch {
+  /* ignore */
+}
+
+// --- officer personalities: personalities.csv ids ---
+const personalityIds = []
+try {
+  const rows = parseCsv(await readFile(path.join(dataDir, "characters/personalities.csv"), "utf8"))
+  const header = rows[0].map((h) => h.trim().toLowerCase())
+  const idCol = header.indexOf("id")
+  if (idCol >= 0) {
+    for (const r of rows.slice(1)) {
+      const id = r[idCol]?.trim()
+      if (id && !id.startsWith("#")) personalityIds.push(id)
+    }
+  }
+} catch {
+  /* ignore */
+}
+
+// --- officer portraits: files served from public/portraits ---
+const portraitIds = []
+try {
+  const entries = await readdir(path.join(root, "public/portraits"), { withFileTypes: true })
+  for (const e of entries) {
+    if (e.isFile() && /^portrait.*\.png$/i.test(e.name)) portraitIds.push(e.name)
+  }
+} catch {
+  /* ignore */
+}
+
 const HULL_IDS = stableMerge(await readExisting(outFile, "HULL_IDS"), sortIds(hullIds))
 const WEAPON_IDS = stableMerge(await readExisting(outFile, "WEAPON_IDS"), sortIds(weaponIds))
 const WING_IDS = stableMerge(await readExisting(outFile, "WING_IDS"), sortIds(wingIds))
 const HULLMOD_IDS = stableMerge(await readExisting(outFile, "HULLMOD_IDS"), sortIds(hullmodIds))
+const SKILL_IDS = stableMerge(await readExisting(outFile, "SKILL_IDS"), sortIds(skillIds))
+const PORTRAIT_IDS = stableMerge(await readExisting(outFile, "PORTRAIT_IDS"), sortIds(portraitIds))
+const PERSONALITY_IDS = stableMerge(await readExisting(outFile, "PERSONALITY_IDS"), sortIds(personalityIds))
 
 // Preserve existing indexes so previously shared links keep decoding:
 // existing ids stay in place, only unseen ids are appended (sorted).
@@ -152,7 +198,10 @@ export const HULL_IDS: string[] = ${JSON.stringify(HULL_IDS)}
 export const WEAPON_IDS: string[] = ${JSON.stringify(WEAPON_IDS)}
 export const WING_IDS: string[] = ${JSON.stringify(WING_IDS)}
 export const HULLMOD_IDS: string[] = ${JSON.stringify(HULLMOD_IDS)}
+export const SKILL_IDS: string[] = ${JSON.stringify(SKILL_IDS)}
+export const PORTRAIT_IDS: string[] = ${JSON.stringify(PORTRAIT_IDS)}
+export const PERSONALITY_IDS: string[] = ${JSON.stringify(PERSONALITY_IDS)}
 `
 
 await writeFile(outFile, content, "utf8")
-console.log(`Wrote ${HULL_IDS.length} hulls + ${WEAPON_IDS.length} weapons + ${WING_IDS.length} wings + ${HULLMOD_IDS.length} hullmods to ${path.relative(process.cwd(), outFile)}`)
+console.log(`Wrote ${HULL_IDS.length} hulls + ${WEAPON_IDS.length} weapons + ${WING_IDS.length} wings + ${HULLMOD_IDS.length} hullmods + ${SKILL_IDS.length} skills + ${PORTRAIT_IDS.length} portraits + ${PERSONALITY_IDS.length} personalities to ${path.relative(process.cwd(), outFile)}`)

@@ -8,7 +8,8 @@ import {
   getSensorProfile
 } from "#/hullModData"
 import { getAllWingStats } from "#/lib/csvParser"
-import type { fleetEntry, wingStats } from "#/types"
+import { applyOfficerEffects } from "#/lib/officerEffects"
+import type { fleetEntry, officer, wingStats } from "#/types"
 
 // Vanilla per-hull-size contributions (from hull_mods.csv descs):
 // nav_relay grants 2/3/4/5 nav rating, ecm grants 1/2/3/4 ECM rating.
@@ -55,7 +56,10 @@ function num(n: unknown): number {
   return Number.isFinite(v) ? v : 0
 }
 
-export function useFleetAggregates(fleet: fleetEntry[]): FleetAggregates {
+export function useFleetAggregates(
+  fleet: fleetEntry[],
+  officers: officer[] = []
+): FleetAggregates {
   const [allWingStats, setAllWingStats] = useState<wingStats[]>([])
   useEffect(() => {
     let cancelled = false
@@ -88,6 +92,7 @@ export function useFleetAggregates(fleet: fleetEntry[]): FleetAggregates {
     const wingOpById = new Map(
       allWingStats.map((s) => [s.id, Number(s["op cost"])])
     )
+    const officerById = new Map(officers.map((o) => [o.id, o]))
     const profiles: number[] = []
     const hiresBonuses: number[] = []
     let slowestBurn = Infinity
@@ -102,7 +107,12 @@ export function useFleetAggregates(fleet: fleetEntry[]): FleetAggregates {
         ...(entry.smods ?? [])
       ]
       const smods = entry.smods ?? []
-      const modded = applyHullmods(entry.ship, modIds, smods)
+      const modded = applyOfficerEffects(
+        applyHullmods(entry.ship, modIds, smods),
+        entry.assignedOfficerId
+          ? officerById.get(entry.assignedOfficerId)
+          : undefined
+      )
       const s = modded.stats
       const hullSize = entry.ship.meta.hullSize
 
@@ -154,7 +164,7 @@ export function useFleetAggregates(fleet: fleetEntry[]): FleetAggregates {
     // Diminishing returns: largest bonus first, each extra ship halves.
     out.sensorStrength += hiresBonuses
       .sort((a, b) => b - a)
-      .reduce((sum, v, i) => sum + v * Math.pow(0.5, i), 0)
+      .reduce((sum, v, i) => sum + v * 0.5 ** i, 0)
 
     out.maxBurn =
       slowestBurn === Infinity ? null : slowestBurn + stabilizers
@@ -174,7 +184,7 @@ export function useFleetAggregates(fleet: fleetEntry[]): FleetAggregates {
     out.sensorProfile = Math.round(out.sensorProfile)
 
     return out
-  }, [fleet, allWingStats])
+  }, [fleet, allWingStats, officers])
 }
 
 function Row({ label, value }: { label: string; value: string }) {
@@ -192,12 +202,14 @@ function Row({ label, value }: { label: string; value: string }) {
  */
 export default function FleetStats({
   fleet,
+  officers = [],
   compact = false
 }: {
   fleet: fleetEntry[]
+  officers?: officer[]
   compact?: boolean
 }) {
-  const stats = useFleetAggregates(fleet)
+  const stats = useFleetAggregates(fleet, officers)
   const shipLabel = `${stats.shipCount === 1 ? "1 ship" : `${stats.shipCount} ships`}`
 
   const rows: [string, string][] = [

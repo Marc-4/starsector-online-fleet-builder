@@ -6,7 +6,7 @@ React SPA for creating starsector fleets: assign weapons, hullmods, fighters, an
 - unmodified game data parsing
 - add ships to fleet
 - allocate vents & capacitors
-- share whole fleet via url (partial)
+- share whole fleet via url (ships, loadouts, officer roster, captain)
 - view ship details
 - render weapon slots
 - add weapons
@@ -18,11 +18,13 @@ React SPA for creating starsector fleets: assign weapons, hullmods, fighters, an
 - build in hullmods
 - vertical layout support
 - fleet wide stats (nav/ecm rating, max burn level, etc.)
+- fleet-level officer roster with captain, officer and AI-core types
+- assign officers to ships (one commander per ship, 8 officers + 8 AI cores)
+- customize officer skills (officer skill list, captain skill tree with tiering)
+- officer skill effects on displayed ship stats (see `lib/officerEffects`)
 
 ## In Progress (in order of importance)
 
-- assign officers to ships
-- customize officer skills 
 - autofit variants
 - shortcuts
 
@@ -35,10 +37,12 @@ React SPA for creating starsector fleets: assign weapons, hullmods, fighters, an
 ## Development setup
 - run these in order
   - `npm install`
-  - `npm run generate:manifests`
+  - `npm run generate:manifest`
   - `npm run generate:dicts`
   - `npm run dev`
 - visit `localhost:3000` in browser
+- `npm test` runs the unit tests (fleet codec round-trip, officer parsing
+  and officer skill effects)
 
 ## Component architecture
 
@@ -86,6 +90,9 @@ routes → Screen ─┬─ sidebar: SidebarShipTile[] + AddShipButton
 - `lib/csvParser`
   - `ship_data` / `weapon_data` / `wing_data` / `hull_mods` stats, selectability, OP costs, mount compatibility context
   - hullmod installability (`isHullModSelectable`, `getHullModInapplicability`).
+- `lib/officerParser`
+  - officer names/personalities, skill metadata, `.skill` definitions and type caps
+  - `public/data/characters/skills/skill_descriptions.json` holds the gameplay effect text shown in the skill list/tree. It is generated from the game's skill Java sources with `node scripts/generate-skill-descriptions.mjs <skills-src-dir>` (only needed when the game data is updated).
 
 ### Game Data
 _Files_

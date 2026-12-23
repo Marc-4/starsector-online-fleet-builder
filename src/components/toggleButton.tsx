@@ -17,6 +17,7 @@ export default function ToggleButton({
 }: Props) {
   return (
     <button
+      {...rest}
       title={title}
       disabled={disabled}
       onClick={onClick}

@@ -1,39 +1,90 @@
-import { useEffect, useState } from "react"
+import { useEffect, useRef, useState } from "react"
 import {
+  BASE_OFFICER_CAPS,
   canPickSkill,
   captainTierBlockReason,
+  commanderTypeError,
   createOfficer,
   getAllOfficerSkillMeta,
   getAllPersonalities,
+  getAllSkillEffectDescriptions,
   getOfficerSkillDef,
   getPickableCaptainSkills,
   getPickableOfficerSkills,
+  isAutomatedShip,
+  maxEliteSkillsForType,
   maxLevelForType,
   maxSkillsForOfficer,
+  maxSkillsForType,
+  normalizeOfficerType,
+  type officerCaps,
+  officerPoolCap,
+  officerPoolOf,
+  randomAiPortrait,
   randomOfficerName,
   randomPortrait,
   resolvePortraitUrl,
   resolveSkillIconUrl
 } from "#/lib/officerParser"
 import type {
+  completeShip,
+  fleetEntry,
   officer,
   officerPersonality,
   officerSkillMeta,
-  officerType
+  officerType,
+  skillEffectDescriptions
 } from "#/types"
 import CommonButton from "../commonBtn"
 import CaptainSkillTree from "./captainSkillTree"
 import OfficerPortraitSelectionModal from "./officerPortraitSelectionModal"
 import OfficerSkillList from "./officerSkillList"
 
+/** Roster-slot check: does adding/changing this draft exceed a pool cap? */
+function poolLimitError(
+  draft: officer,
+  roster: officer[],
+  caps: officerCaps = BASE_OFFICER_CAPS
+): string | null {
+  if (draft.type === "captain") return null
+  const existing = roster.find((o) => o.id === draft.id)
+  const pool = officerPoolOf(draft.type)
+  if (existing && officerPoolOf(existing.type) === pool) return null
+  const used = roster.filter(
+    (o) => o.type !== "captain" && officerPoolOf(o.type) === pool
+  ).length
+  const cap = officerPoolCap(pool, caps)
+  if (used < cap) return null
+  return `${pool === "ai" ? "AI core" : "Officer"} limit reached (${cap})`
+}
+
 export default function OfficerSelectionModal({
-  officer,
+  officer: initialOfficer,
+  roster = [],
+  ship,
+  caps = BASE_OFFICER_CAPS,
+  pickExisting = false,
+  ships,
+  flagshipId,
+  onFlagshipChange,
   onClose,
   onSave,
   onRemove,
   captainMode
 }: {
   officer?: officer | null
+  /** Fleet roster, for assigning an existing officer instead of creating one. */
+  roster?: officer[]
+  /** Ship the officer would command; automated ships only take AI cores. */
+  ship?: completeShip
+  /** Fleet-wide caps granted by the captain's skills. */
+  caps?: officerCaps
+  /** Offer roster officers to assign (ship editor) instead of always creating. */
+  pickExisting?: boolean
+  /** Fleet ships, for choosing the captain's flagship. */
+  ships?: fleetEntry[]
+  flagshipId?: string
+  onFlagshipChange?: (shipId: string | undefined) => void
   onClose: () => void
   onSave: (officer: officer) => void
   onRemove?: () => void
@@ -41,12 +92,15 @@ export default function OfficerSelectionModal({
   captainMode?: boolean
 }) {
   const [draft, setDraft] = useState<officer | null>(
-    officer
+    initialOfficer
       ? {
-          ...officer,
-          type: captainMode ? "captain" : (officer.type ?? "officer")
+          ...initialOfficer,
+          type: captainMode ? "captain" : initialOfficer.type
         }
       : null
+  )
+  const [showPicker, setShowPicker] = useState(
+    pickExisting && !initialOfficer && !captainMode && roster.length > 0
   )
   const [personalities, setPersonalities] = useState<officerPersonality[]>([])
   const [skills, setSkills] = useState<officerSkillMeta[]>([])
@@ -62,23 +116,38 @@ export default function OfficerSelectionModal({
   const [eliteCapableIds, setEliteCapableIds] = useState<Set<string>>(
     new Set()
   )
+  const [effectById, setEffectById] = useState<
+    Record<string, skillEffectDescriptions>
+  >({})
   const [isLoading, setIsLoading] = useState(true)
   const [showPortraitPicker, setShowPortraitPicker] = useState(false)
   const [skillError, setSkillError] = useState<string | null>(null)
+  // Flagship edits stay local until Save so Cancel discards them.
+  const [flagshipDraft, setFlagshipDraft] = useState<string | undefined>(
+    flagshipId
+  )
+
+  const automated = ship ? isAutomatedShip(ship) : false
+  // The draft is created once; re-running the data effect (e.g. when the
+  // roster length changes) must not clobber the officer being edited.
+  const createdDraftRef = useRef(false)
 
   useEffect(() => {
     let cancelled = false
     void (async () => {
       setIsLoading(true)
       try {
-        const [pers, pickable, captainPickable, metas] = await Promise.all([
-          getAllPersonalities(),
-          getPickableOfficerSkills(),
-          getPickableCaptainSkills(),
-          getAllOfficerSkillMeta()
-        ])
+        const [pers, pickable, captainPickable, metas, effects] =
+          await Promise.all([
+            getAllPersonalities(),
+            getPickableOfficerSkills(),
+            getPickableCaptainSkills(),
+            getAllOfficerSkillMeta(),
+            getAllSkillEffectDescriptions()
+          ])
         if (cancelled) return
         setPersonalities(pers)
+        setEffectById(effects)
         const byTier = (a: officerSkillMeta, b: officerSkillMeta) =>
           (a.tier ?? 0) - (b.tier ?? 0) || a.name.localeCompare(b.name)
         setSkills(pickable.sort(byTier))
@@ -97,8 +166,26 @@ export default function OfficerSelectionModal({
         })
         setAptitudeById(aptitudes)
         setEliteCapableIds(eliteCapable)
-        if (!officer)
-          setDraft(await createOfficer({ type: captainMode ? "captain" : "officer" }))
+        if (!initialOfficer && !createdDraftRef.current) {
+          if (captainMode || !pickExisting || roster.length === 0) {
+            createdDraftRef.current = true
+            const next = await createOfficer({
+              type: captainMode ? "captain" : automated ? "ai-core" : "officer"
+            })
+            if (cancelled) return
+            setDraft(
+              automated
+                ? {
+                    ...next,
+                    firstName: "AI",
+                    lastName: "Core",
+                    portrait: randomAiPortrait(),
+                    personality: "reckless"
+                  }
+                : next
+            )
+          }
+        }
       } finally {
         if (!cancelled) setIsLoading(false)
       }
@@ -106,7 +193,7 @@ export default function OfficerSelectionModal({
     return () => {
       cancelled = true
     }
-  }, [officer])
+  }, [initialOfficer, captainMode, automated, pickExisting, roster.length])
 
   useEffect(() => {
     if (showPortraitPicker) return
@@ -119,12 +206,58 @@ export default function OfficerSelectionModal({
 
   const rerollNameAndPortrait = async () => {
     if (!draft) return
-    const { first, last } = await randomOfficerName({ gender: draft.gender })
+    const { first, last, gender } = await randomOfficerName({
+      gender: draft.gender
+    })
     setDraft({
       ...draft,
       firstName: first,
       lastName: last,
-      portrait: randomPortrait()
+      gender,
+      portrait:
+        draft.type === "ai-core" ? randomAiPortrait() : randomPortrait()
+    })
+  }
+
+  const changeType = async (type: officerType) => {
+    if (!draft || draft.type === type) return
+    const previous = draft.type
+    let next = normalizeOfficerType(draft, type, caps)
+    if (type === "ai-core") {
+      next = {
+        ...next,
+        firstName: "AI",
+        lastName: "Core",
+        portrait: randomAiPortrait(),
+        personality: "reckless"
+      }
+    } else if (previous === "ai-core") {
+      const { first, last, gender } = await randomOfficerName()
+      next = {
+        ...next,
+        firstName: first,
+        lastName: last,
+        gender,
+        portrait: randomPortrait()
+      }
+    }
+    setSkillError(null)
+    setDraft(next)
+  }
+
+  const setLevel = (level: number) => {
+    if (!draft) return
+    const nextLevel = Math.max(
+      1,
+      Math.min(maxLevelForType(draft.type, caps), level)
+    )
+    const cap = Math.min(nextLevel, maxSkillsForType(draft.type, caps))
+    const nextSkills = draft.skills.slice(0, cap)
+    setDraft({
+      ...draft,
+      level: nextLevel,
+      skills: nextSkills,
+      eliteSkills: draft.eliteSkills.filter((s) => nextSkills.includes(s))
     })
   }
 
@@ -162,7 +295,7 @@ export default function OfficerSelectionModal({
       })
       return
     }
-    const reason = await canPickSkill(draft, skill)
+    const reason = await canPickSkill(draft, skill, caps)
     if (reason) {
       setSkillError(reason)
       return
@@ -180,12 +313,41 @@ export default function OfficerSelectionModal({
       })
       return
     }
-    // Captains can elite as many skills as they want; officers cap at 1.
-    if (draft.type !== "captain" && draft.eliteSkills.length >= 1) {
-      setSkillError("Officers can only have 1 elite skill")
+    // Captains can elite as many skills as they want; officers are capped
+    // (Officer Training / Cybernetic Augmentation raise the cap).
+    const eliteCap = maxEliteSkillsForType(draft.type, caps)
+    if (Number.isFinite(eliteCap) && draft.eliteSkills.length >= eliteCap) {
+      setSkillError(
+        `Officers can only have ${eliteCap} elite skill${eliteCap === 1 ? "" : "s"}`
+      )
       return
     }
     setDraft({ ...draft, eliteSkills: [...draft.eliteSkills, skillId] })
+  }
+
+  const chooseExisting = (o: officer) => {
+    setDraft({ ...o })
+    setShowPicker(false)
+    setSkillError(null)
+  }
+
+  const newOfficer = async () => {
+    const next = await createOfficer({
+      type: automated ? "ai-core" : "officer"
+    })
+    setDraft(
+      automated
+        ? {
+            ...next,
+            firstName: "AI",
+            lastName: "Core",
+            portrait: randomAiPortrait(),
+            personality: "reckless"
+          }
+        : next
+    )
+    setShowPicker(false)
+    setSkillError(null)
   }
 
   const isCaptain = draft?.type === "captain"
@@ -196,7 +358,7 @@ export default function OfficerSelectionModal({
       takenIds: draft.skills,
       skill,
       metaById,
-      aptitudeOf: (id) => aptitudeById.get(id),
+      aptitudeOf: (id) => aptitudeById.get(id)
     })
   }
   const aptitudeIcon = (aptitude: string): string | null => {
@@ -210,13 +372,17 @@ export default function OfficerSelectionModal({
     // back to the category icons shipped under public/skills/.
     return `skills/category_${apt}.webp`
   }
-  // Captains live at fleet level; ships take officers / AI cores.
-  // (A legacy captain draft keeps its option so it can switch away.)
   const typeOptions: officerType[] = captainMode
     ? ["captain"]
-    : draft?.type === "captain"
-      ? ["captain", "officer", "ai-core"]
+    : automated
+      ? draft && draft.type !== "ai-core"
+        ? [draft.type, "ai-core"]
+        : ["ai-core"]
       : ["officer", "ai-core"]
+
+  const saveError = draft
+    ? commanderTypeError(draft.type, ship) ?? poolLimitError(draft, roster, caps)
+    : null
 
   return (
     <>
@@ -237,7 +403,7 @@ export default function OfficerSelectionModal({
               <h2 className="text-cyan-200 text-sm">
                 {captainMode
                   ? "Fleet captain"
-                  : officer
+                  : initialOfficer
                     ? "Edit officer"
                     : "New officer"}
               </h2>
@@ -250,9 +416,61 @@ export default function OfficerSelectionModal({
             </div>
 
             <div className="w-full flex-1 flex flex-col gap-3 p-2 max-h-[62dvh] lg:max-h-[70dvh] overflow-y-auto overscroll-contain">
-              {isLoading || !draft ? (
+              {isLoading ? (
                 <p className="text-cyan-200/60 text-sm text-center py-8 animate-pulse">
                   Loading officer data…
+                </p>
+              ) : showPicker && !draft ? (
+                <div className="flex flex-col gap-2">
+                  <p className="text-cyan-200 text-sm">
+                    Assign an existing officer or create a new one.
+                  </p>
+                  <div className="grid grid-cols-2 sm:grid-cols-3 gap-1">
+                    {roster.map((o) => {
+                      const blocked =
+                        automated && o.type !== "ai-core"
+                      return (
+                        <button
+                          key={o.id}
+                          type="button"
+                          disabled={blocked}
+                          title={
+                            blocked
+                              ? "Automated ships require an AI core commander"
+                              : `${o.firstName} ${o.lastName}`
+                          }
+                          onClick={() => chooseExisting(o)}
+                          className={`flex items-center gap-2 border px-2 py-1 text-left ${blocked ? "cursor-not-allowed opacity-40 border-cyan-900" : "cursor-pointer border-cyan-900 hover:border-cyan-500"}`}
+                        >
+                          <img
+                            src={resolvePortraitUrl(o.portrait)}
+                            alt=""
+                            draggable={false}
+                            className="h-10 w-10 shrink-0 object-cover"
+                          />
+                          <span className="min-w-0">
+                            <span className="block truncate text-xs text-cyan-100">
+                              {o.firstName} {o.lastName}
+                            </span>
+                            <span className="block text-[10px] text-cyan-200/60">
+                              Lv {o.level} ·{" "}
+                              {o.type === "ai-core" ? "AI core" : "Officer"}
+                            </span>
+                          </span>
+                        </button>
+                      )
+                    })}
+                  </div>
+                  <CommonButton
+                    text="New officer"
+                    clipPath={false}
+                    onClick={() => void newOfficer()}
+                    className="py-1 self-start"
+                  />
+                </div>
+              ) : !draft ? (
+                <p className="text-cyan-200/60 text-sm text-center py-8 animate-pulse">
+                  Preparing officer…
                 </p>
               ) : (
                 <>
@@ -271,52 +489,14 @@ export default function OfficerSelectionModal({
                       />
                     </button>
                     <div className="flex flex-col gap-2 flex-1 min-w-0">
-                      {/*<div className="flex flex-col gap-2">
-                        <label className="flex-1 min-w-0">
-                          <span className="text-xs text-cyan-200/70 mr-2">
-                            First name
-                          </span>
-                          <input
-                            className="border border-cyan-800 text-cyan-100 w-52 text-sm px-2 py-1 bg-transparent"
-                            value={draft.firstName}
-                            onChange={(e) =>
-                              setDraft({
-                                ...draft,
-                                firstName: e.currentTarget.value
-                              })
-                            }
-                          />
-                        </label>
-                        <label className="flex-1 min-w-0">
-                          <span className="text-xs text-cyan-200/70 mr-2">
-                            Last name
-                          </span>
-                          <input
-                            className="border border-cyan-800 w-52 text-cyan-100 text-sm px-2 py-1 bg-transparent"
-                            value={draft.lastName}
-                            onChange={(e) =>
-                              setDraft({
-                                ...draft,
-                                lastName: e.currentTarget.value
-                              })
-                            }
-                          />
-                        </label>
-                      </div>*/}
                       {typeOptions.length > 1 && (
                         <div className="flex gap-2 items-center">
                           <span className="text-xs text-cyan-200/70">Type</span>
                           {typeOptions.map((t) => (
-                          <button
-                            key={t}
-                            type="button"
-                            onClick={() =>
-                              setDraft({
-                                ...draft,
-                                type: t,
-                                level: Math.min(draft.level, maxLevelForType(t))
-                              })
-                            }
+                            <button
+                              key={t}
+                              type="button"
+                              onClick={() => void changeType(t)}
                               className={`rounded cursor-pointer border px-2 py-0.5 text-xs ${draft.type === t ? "border-cyan-800 bg-cyan-900/40 text-cyan-100" : "border-cyan-900 bg-gray-950 text-cyan-200"}`}
                             >
                               {t === "ai-core"
@@ -326,17 +506,17 @@ export default function OfficerSelectionModal({
                           ))}
                         </div>
                       )}
+                      {automated && (
+                        <p className="text-xs text-amber-200/80">
+                          Automated ship: AI core commanders only.
+                        </p>
+                      )}
                       <div className="flex gap-2 items-center">
                         <span className="text-xs text-cyan-200/70">Level</span>
                         <CommonButton
                           text="-"
                           clipPath={false}
-                          onClick={() =>
-                            setDraft({
-                              ...draft,
-                              level: Math.max(1, draft.level - 1)
-                            })
-                          }
+                          onClick={() => setLevel(draft.level - 1)}
                           className="px-2 py-0"
                         />
                         <span className="text-sm text-cyan-100 w-6 text-center">
@@ -345,20 +525,12 @@ export default function OfficerSelectionModal({
                         <CommonButton
                           text="+"
                           clipPath={false}
-                          onClick={() =>
-                            setDraft({
-                              ...draft,
-                              level: Math.min(
-                                maxLevelForType(draft.type ?? "officer"),
-                                draft.level + 1
-                              )
-                            })
-                          }
+                          onClick={() => setLevel(draft.level + 1)}
                           className="px-2 py-0"
                         />
                         <span className="text-xs text-cyan-200/70 ml-2">
                           Skills {draft.skills.length}/
-                          {maxSkillsForOfficer(draft)}
+                          {maxSkillsForOfficer(draft, caps)}
                         </span>
                       </div>
                       <div>
@@ -372,25 +544,98 @@ export default function OfficerSelectionModal({
                     </div>
                   </div>
 
-                  {!captainMode && (
-                  <div>
-                    <h3 className="text-cyan-200 text-sm mb-1">Personality</h3>
-                    <div className="flex flex-wrap gap-1">
-                      {personalities.map((per) => (
-                        <button
-                          key={per.id}
-                          type="button"
-                          title={per.desc}
-                          onClick={() =>
-                            setDraft({ ...draft, personality: per.id })
-                          }
-                          className={`rounded cursor-pointer border px-2 py-1 text-xs touch-manipulation ${draft.personality === per.id ? "border-cyan-800 bg-cyan-800/50 text-cyan-100" : "border-cyan-900 bg-gray-950 text-cyan-200"}`}
-                        >
-                          {per.name}
-                        </button>
-                      ))}
+                  {pickExisting && roster.length > 0 && (
+                    <details className="border border-cyan-900/60 px-2 py-1">
+                      <summary className="cursor-pointer text-xs text-cyan-200/70">
+                        Assign an existing officer
+                      </summary>
+                      <div className="mt-1 flex flex-wrap gap-1">
+                        {roster.map((o) => {
+                          const blocked = automated && o.type !== "ai-core"
+                          return (
+                            <button
+                              key={o.id}
+                              type="button"
+                              disabled={blocked}
+                              title={
+                                blocked
+                                  ? "Automated ships require an AI core commander"
+                                  : `${o.firstName} ${o.lastName}`
+                              }
+                              onClick={() => chooseExisting(o)}
+                              className={`flex items-center gap-1 border px-1 py-0.5 ${blocked ? "cursor-not-allowed opacity-40 border-cyan-900" : "cursor-pointer border-cyan-900 hover:border-cyan-500"}`}
+                            >
+                              <img
+                                src={resolvePortraitUrl(o.portrait)}
+                                alt=""
+                                draggable={false}
+                                className="h-8 w-8 object-cover"
+                              />
+                              <span className="max-w-24 truncate text-[10px] text-cyan-100">
+                                {o.firstName} {o.lastName}
+                              </span>
+                            </button>
+                          )
+                        })}
+                      </div>
+                    </details>
+                  )}
+
+                  {!captainMode && draft.type !== "ai-core" && (
+                    <div>
+                      <h3 className="text-cyan-200 text-sm mb-1">
+                        Personality
+                      </h3>
+                      <div className="flex flex-wrap gap-1">
+                        {personalities.map((per) => (
+                          <button
+                            key={per.id}
+                            type="button"
+                            title={per.desc}
+                            onClick={() =>
+                              setDraft({ ...draft, personality: per.id })
+                            }
+                            className={`rounded cursor-pointer border px-2 py-1 text-xs touch-manipulation ${draft.personality === per.id ? "border-cyan-800 bg-cyan-800/50 text-cyan-100" : "border-cyan-900 bg-gray-950 text-cyan-200"}`}
+                          >
+                            {per.name}
+                          </button>
+                        ))}
+                      </div>
                     </div>
-                  </div>
+                  )}
+
+                  {captainMode && onFlagshipChange && (
+                    <div>
+                      <h3 className="text-cyan-200 text-sm mb-1">Flagship</h3>
+                      {(ships ?? []).length === 0 ? (
+                        <p className="text-xs text-cyan-200/50">
+                          Add a ship to the fleet first.
+                        </p>
+                      ) : (
+                        <div className="flex flex-wrap gap-1">
+                          {(ships ?? []).map((s) => (
+                            <button
+                              key={s.id}
+                              type="button"
+                              onClick={() =>
+                                setFlagshipDraft(
+                                  flagshipDraft === s.id ? undefined : s.id
+                                )
+                              }
+                              className={`rounded border px-2 py-1 text-xs touch-manipulation ${
+                                flagshipDraft === s.id
+                                  ? "border-amber-300 bg-amber-900/30 text-amber-200"
+                                  : "border-cyan-900 bg-gray-950 text-cyan-200"
+                              }`}
+                            >
+                              {flagshipDraft === s.id ? "★ " : ""}
+                              {s.ship.meta.hullName}
+                              {s.customName ? ` (${s.customName})` : ""}
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                    </div>
                   )}
 
                   {isCaptain ? (
@@ -403,13 +648,16 @@ export default function OfficerSelectionModal({
                       aptitudeIcon={aptitudeIcon}
                       canElite={(id) => eliteCapableIds.has(id)}
                       eliteMax={null}
+                      effectById={effectById}
                       onToggleSkill={(skill) => void toggleSkill(skill)}
                     />
                   ) : (
                     <OfficerSkillList
                       skills={visibleSkills}
                       draft={draft}
+                      caps={caps}
                       skillError={skillError}
+                      effectById={effectById}
                       onToggleSkill={(skill) => void toggleSkill(skill)}
                       onToggleElite={toggleElite}
                     />
@@ -418,28 +666,42 @@ export default function OfficerSelectionModal({
               )}
             </div>
 
-            <div className="flex gap-2 p-2 pt-0">
-              <CommonButton
-                text="Save officer"
-                onClick={() => {
-                  if (draft) onSave(draft)
-                }}
-                className="py-1 flex-1"
-              />
-              {officer && (
+            <div className="flex flex-col gap-1 p-2 pt-0">
+              {saveError && (
+                <p className="text-xs text-red-300 text-right">{saveError}</p>
+              )}
+              <div className="flex gap-2">
                 <CommonButton
-                  text="Remove"
+                  text="Save officer"
+                  disabled={!draft || !!saveError}
+                  onClick={() => {
+                    if (!draft || saveError) return
+                    if (
+                      captainMode &&
+                      onFlagshipChange &&
+                      flagshipDraft !== flagshipId
+                    ) {
+                      onFlagshipChange(flagshipDraft)
+                    }
+                    onSave(draft)
+                  }}
+                  className={`py-1 flex-1 ${!draft || saveError ? "opacity-40 cursor-not-allowed" : ""}`}
+                />
+                {initialOfficer && (
+                  <CommonButton
+                    text="Remove"
+                    clipPath={false}
+                    onClick={() => onRemove?.()}
+                    className="py-1"
+                  />
+                )}
+                <CommonButton
+                  text="Cancel"
                   clipPath={false}
-                  onClick={() => onRemove?.()}
+                  onClick={onClose}
                   className="py-1"
                 />
-              )}
-              <CommonButton
-                text="Cancel"
-                clipPath={false}
-                onClick={onClose}
-                className="py-1"
-              />
+              </div>
             </div>
             {showPortraitPicker && draft && (
               <OfficerPortraitSelectionModal

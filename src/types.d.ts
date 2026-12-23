@@ -162,7 +162,17 @@ export type fleetEntry = {
    * S-mod bonus effect.
    */
   smods?: string[]
-  assignedOfficer?: officer
+  /** Commander from the fleet officer roster (see `fleetDoc.officers`). */
+  assignedOfficerId?: string
+}
+
+/** Serializable fleet state: ships, the officer roster and the fleet captain. */
+export type fleetDoc = {
+  fleet: fleetEntry[]
+  officers: officer[]
+  captain: officer | null
+  /** Ship commanded by the fleet captain (the fleet flagship). */
+  flagshipId?: string
 }
 
 export type hullMod = {
@@ -356,6 +366,12 @@ export type officerSkillDef = {
   governingAptitude: string | null
   elite: boolean
   scope: string | null
+}
+
+/** Human-readable gameplay effects, generated from the game's skill sources. */
+export type skillEffectDescriptions = {
+  base: string[]
+  elite: string[]
 }
 
 export type officerType = "captain" | "officer" | "ai-core"

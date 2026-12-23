@@ -1,11 +1,11 @@
 import { useEffect, useMemo, useState } from "react"
+import { getEffectiveDeploymentCost } from "#/hullModData"
 import { getAllShipStats, getShipStats } from "#/lib/csvParser"
 import {
-  decodeFleetEntries,
+  decodeFleet,
   encodeFleetToHash,
   hydrateFleet
 } from "#/lib/fleetCodec"
-import { getEffectiveDeploymentCost } from "#/hullModData"
 import { getAllShips, isModule } from "#/lib/shipParser"
 import type { ship, shipStats } from "#/types"
 import CommonButton from "../commonBtn"
@@ -131,7 +131,8 @@ export default function ShipSelectionModal({
     const addedIds = selectedShips.flatMap((s) =>
       Array.from({ length: selectedShipCounts[s.hullId] ?? 1 }, () => s.hullId)
     )
-    const existingEntries = decodeFleetEntries(window.location.hash) ?? []
+    const decoded = decodeFleet(window.location.hash)
+    const existingEntries = decoded?.entries ?? []
     const addedEntries = addedIds.map((hullId) => ({
       hullId,
       capacitors: 0,
@@ -144,8 +145,20 @@ export default function ShipSelectionModal({
       smods: []
     }))
     const mergedEntries = [...existingEntries, ...addedEntries]
-    const mergedFleet = hydrateFleet(mergedEntries, allShips, allShipStats)
-    const hash = encodeFleetToHash(mergedFleet)
+    const mergedFleet = hydrateFleet(
+      mergedEntries,
+      allShips,
+      allShipStats,
+      decoded?.officers,
+      decoded?.captain ?? null,
+      decoded?.flagshipIndex ?? null
+    )
+    const hash = encodeFleetToHash(
+      mergedFleet.fleet,
+      mergedFleet.officers,
+      mergedFleet.captain,
+      mergedFleet.flagshipId
+    )
     window.location.hash = `fleet=${hash}`
     onClose()
   }

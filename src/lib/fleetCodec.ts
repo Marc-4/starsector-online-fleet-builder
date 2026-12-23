@@ -1,7 +1,15 @@
 import * as pako from "pako"
-import type { fleetEntry, ship, shipStats } from "#/types"
+import type { fleetEntry, officer, officerType, ship, shipStats } from "#/types"
 import { getShipStats } from "./csvParser"
-import { HULL_IDS, HULLMOD_IDS, WEAPON_IDS, WING_IDS } from "./fleetDicts"
+import {
+  HULL_IDS,
+  HULLMOD_IDS,
+  PERSONALITY_IDS,
+  PORTRAIT_IDS,
+  SKILL_IDS,
+  WEAPON_IDS,
+  WING_IDS
+} from "./fleetDicts"
 import { newFleetId } from "./id"
 
 type EntryPayload = { h: string; c?: number; v?: number; cr?: number; n?: string; w?: Record<string, string>; fg?: string[]; hm?: string[]; sm?: string[] }
@@ -9,7 +17,22 @@ type PayloadV1 = { v: 1; f: string[] }
 type PayloadV2 = { v: 2; f: EntryPayload[] }
 type Payload = PayloadV1 | PayloadV2
 
-export type DecodedEntry = { hullId: string; capacitors: number; vents: number; cr: number; customName: string; weapons: Record<string, string>; fighters: string[]; hullmods: string[]; smods: string[] }
+export type DecodedEntry = { hullId: string; capacitors: number; vents: number; cr: number; customName: string; weapons: Record<string, string>; fighters: string[]; hullmods: string[]; smods: string[]; assignedOfficerIndex?: number }
+/** Officer without its session id; ids are regenerated on hydrate. */
+export type DecodedOfficer = Omit<officer, "id">
+export type DecodedFleet = {
+  entries: DecodedEntry[]
+  officers: DecodedOfficer[]
+  captain: DecodedOfficer | null
+  /** Index into `entries` of the fleet captain's ship (flagship). */
+  flagshipIndex: number | null
+}
+export type HydratedFleet = {
+  fleet: fleetEntry[]
+  officers: officer[]
+  captain: officer | null
+  flagshipId?: string
+}
 
 const DEFAULT_CR = 70
 
@@ -48,7 +71,7 @@ export function encodeFleetToHashV2(fleet: fleetEntry[]): string {
       n: e.customName || undefined,
       w:
         e.weapons && Object.keys(e.weapons).length > 0 ? e.weapons : undefined,
-      fg: e.fighters && e.fighters.some(Boolean) ? e.fighters : undefined,
+      fg: e.fighters?.some(Boolean) ? e.fighters : undefined,
       hm: e.hullmods && e.hullmods.length > 0 ? e.hullmods : undefined,
       sm: e.smods && e.smods.length > 0 ? e.smods : undefined,
     })),
@@ -69,6 +92,14 @@ export function encodeFleetToHashV2(fleet: fleetEntry[]): string {
 // ---------------------------------------------------------------------------
 
 const V3_TAG = 0x03
+// v4 = officer roster + per-ship commander index + fleet captain, then the
+// exact v3 ship block. Layout:
+// [0x04][officerCount][officers...][v3 ship block][officerIdx+1 per ship]
+// [captain? 0/1][captain...]
+const V4_TAG = 0x04
+const OFFICER_TYPE_ORDER: officerType[] = ["officer", "captain", "ai-core"]
+const MAX_OFFICERS = 64
+const MAX_SKILLS_PER_OFFICER = 32
 const SLOT_RAW_SENTINEL = 0xff
 const FLAG_NAME = 0x01
 const FLAG_CR = 0x02
@@ -91,6 +122,9 @@ const hullIndex = new Map(HULL_IDS.map((id, i) => [id, i]))
 const weaponIndex = new Map(WEAPON_IDS.map((id, i) => [id, i]))
 const wingIndex = new Map(WING_IDS.map((id, i) => [id, i]))
 const hullmodIndex = new Map(HULLMOD_IDS.map((id, i) => [id, i]))
+const skillIndex = new Map(SKILL_IDS.map((id, i) => [id, i]))
+const portraitIndex = new Map(PORTRAIT_IDS.map((id, i) => [id, i]))
+const personalityIndex = new Map(PERSONALITY_IDS.map((id, i) => [id, i]))
 const textEncoder = new TextEncoder()
 
 function writeVarint(out: number[], v: number): void {
@@ -185,8 +219,8 @@ class V3Reader {
   }
 }
 
-function encodeV3(fleet: fleetEntry[]): Uint8Array {
-  const out: number[] = [V3_TAG]
+/** v3 ship block: ship count followed by every entry. Shared with v4. */
+function encodeShipBlock(out: number[], fleet: fleetEntry[]): void {
   writeVarint(out, fleet.length)
   for (const e of fleet) {
     const capacitors = clampInt(e.capacitors, 0)
@@ -284,12 +318,78 @@ function encodeV3(fleet: fleetEntry[]): Uint8Array {
       }
     }
   }
+}
+
+function uniqueStrings(values: unknown, cap: number): string[] {
+  if (!Array.isArray(values)) return []
+  const seen = new Set<string>()
+  const out: string[] = []
+  for (const v of values) {
+    if (typeof v !== "string" || !v || seen.has(v)) continue
+    seen.add(v)
+    out.push(v)
+    if (out.length >= cap) break
+  }
+  return out
+}
+
+function encodeOfficer(out: number[], o: officer): void {
+  const typeIdx = Math.max(0, OFFICER_TYPE_ORDER.indexOf(o.type ?? "officer"))
+  out.push((typeIdx & 0x03) | (o.gender === "f" ? 0x04 : 0))
+  out.push(clampInt(o.level, 1))
+  writeRef(
+    out,
+    personalityIndex,
+    PERSONALITY_IDS.length,
+    o.personality || PERSONALITY_IDS[0] || "steady"
+  )
+  writeRef(
+    out,
+    portraitIndex,
+    PORTRAIT_IDS.length,
+    o.portrait || PORTRAIT_IDS[0] || "portrait_generic.png"
+  )
+  writeString(out, o.firstName ?? "")
+  writeString(out, o.lastName ?? "")
+  const skills = uniqueStrings(o.skills, MAX_SKILLS_PER_OFFICER)
+  writeVarint(out, skills.length)
+  for (const s of skills) writeRef(out, skillIndex, SKILL_IDS.length, s)
+  const elites = uniqueStrings(o.eliteSkills, MAX_SKILLS_PER_OFFICER).filter(
+    (s) => skills.includes(s)
+  )
+  writeVarint(out, elites.length)
+  for (const s of elites) writeRef(out, skillIndex, SKILL_IDS.length, s)
+}
+
+function encodeV4(
+  fleet: fleetEntry[],
+  officers: officer[],
+  captain: officer | null,
+  flagshipId?: string
+): Uint8Array {
+  const out: number[] = [V4_TAG]
+  writeVarint(out, officers.length)
+  for (const o of officers) encodeOfficer(out, o)
+  encodeShipBlock(out, fleet)
+  const indexById = new Map(officers.map((o, i) => [o.id, i]))
+  for (const e of fleet) {
+    const idx = e.assignedOfficerId ? indexById.get(e.assignedOfficerId) : undefined
+    writeVarint(out, idx === undefined ? 0 : idx + 1)
+  }
+  if (captain) {
+    out.push(1)
+    encodeOfficer(out, captain)
+  } else {
+    out.push(0)
+  }
+  const flagshipIndex = flagshipId
+    ? fleet.findIndex((e) => e.id === flagshipId)
+    : -1
+  writeVarint(out, flagshipIndex >= 0 ? flagshipIndex + 1 : 0)
   return Uint8Array.from(out)
 }
 
-function decodeV3(bytes: Uint8Array): DecodedEntry[] {
-  const r = new V3Reader(bytes)
-  if (r.u8() !== V3_TAG) throw new Error("v3: bad tag")
+function decodeShipBlock(r: V3Reader): DecodedEntry[] {
   const count = r.varint()
   if (count > MAX_SHIPS) throw new Error("v3: too many ships")
   const out: DecodedEntry[] = []
@@ -329,7 +429,7 @@ function decodeV3(bytes: Uint8Array): DecodedEntry[] {
         if (slotId && weaponId) weapons[slotId] = weaponId
       }
     }
-    let fighters: string[] = []
+    const fighters: string[] = []
     if (flags & FLAG_FIGHTERS) {
       const n = r.varint()
       if (n === 0 || n > MAX_FIGHTER_BAYS) throw new Error("v3: bad fighter count")
@@ -341,13 +441,13 @@ function decodeV3(bytes: Uint8Array): DecodedEntry[] {
         else throw new Error("v3: bad wing ref")
       }
     }
-    let hullmods: string[] = []
+    const hullmods: string[] = []
     if (flags & FLAG_HULLMODS) {
       const n = r.varint()
       if (n === 0 || n > MAX_HULLMODS_PER_SHIP) throw new Error("v3: bad hullmod count")
       for (let k = 0; k < n; k++) hullmods.push(r.ref(HULLMOD_IDS))
     }
-    let smods: string[] = []
+    const smods: string[] = []
     if (flags & FLAG_SMODS) {
       const n = r.varint()
       if (n === 0 || n > MAX_SMODS_PER_SHIP) throw new Error("v3: bad smod count")
@@ -355,12 +455,90 @@ function decodeV3(bytes: Uint8Array): DecodedEntry[] {
     }
     out.push({ hullId, capacitors, vents, cr, customName, weapons, fighters, hullmods, smods })
   }
-  if (!r.done) throw new Error("v3: trailing bytes")
   return out
 }
 
-export function encodeFleetToHash(fleet: fleetEntry[]): string {
-  return deflateHash(encodeV3(fleet))
+function decodeV3(bytes: Uint8Array): DecodedEntry[] {
+  const r = new V3Reader(bytes)
+  if (r.u8() !== V3_TAG) throw new Error("v3: bad tag")
+  const entries = decodeShipBlock(r)
+  if (!r.done) throw new Error("v3: trailing bytes")
+  return entries
+}
+
+function decodeOfficer(r: V3Reader): DecodedOfficer {
+  const head = r.u8()
+  const type = OFFICER_TYPE_ORDER[head & 0x03] ?? "officer"
+  const gender = head & 0x04 ? "f" : "m"
+  const level = Math.min(Math.max(1, r.u8()), 15)
+  const personality = r.ref(PERSONALITY_IDS)
+  const portrait = r.ref(PORTRAIT_IDS)
+  const firstName = r.str()
+  const lastName = r.str()
+  const skillCount = r.varint()
+  if (skillCount > MAX_SKILLS_PER_OFFICER) throw new Error("v4: too many skills")
+  const skills: string[] = []
+  for (let i = 0; i < skillCount; i++) skills.push(r.ref(SKILL_IDS))
+  const eliteCount = r.varint()
+  if (eliteCount > MAX_SKILLS_PER_OFFICER) throw new Error("v4: too many elite skills")
+  const eliteSkills: string[] = []
+  for (let i = 0; i < eliteCount; i++) {
+    const id = r.ref(SKILL_IDS)
+    if (skills.includes(id) && !eliteSkills.includes(id)) eliteSkills.push(id)
+  }
+  return {
+    firstName,
+    lastName,
+    gender,
+    portrait,
+    personality,
+    type,
+    level,
+    skills,
+    eliteSkills
+  }
+}
+
+function decodeV4(bytes: Uint8Array): DecodedFleet {
+  const r = new V3Reader(bytes)
+  if (r.u8() !== V4_TAG) throw new Error("v4: bad tag")
+  const officerCount = r.varint()
+  if (officerCount > MAX_OFFICERS) throw new Error("v4: too many officers")
+  const officers: DecodedOfficer[] = []
+  for (let i = 0; i < officerCount; i++) officers.push(decodeOfficer(r))
+  const entries = decodeShipBlock(r)
+  for (const entry of entries) {
+    const idx = r.varint()
+    if (idx > 0 && idx <= officers.length) entry.assignedOfficerIndex = idx - 1
+  }
+  const hasCaptain = r.u8()
+  if (hasCaptain > 1) throw new Error("v4: bad captain flag")
+  const captain = hasCaptain === 1 ? decodeOfficer(r) : null
+  // Flagship index was added after the first v4 links; decode it only when
+  // present so older links keep working.
+  let flagshipIndex: number | null = null
+  if (!r.done) {
+    const idx = r.varint()
+    if (idx > 0 && idx <= entries.length) flagshipIndex = idx - 1
+  }
+  if (!r.done) throw new Error("v4: trailing bytes")
+  return { entries, officers, captain, flagshipIndex }
+}
+
+export function encodeFleetToHash(
+  fleet: fleetEntry[],
+  officers: officer[] = [],
+  captain: officer | null = null,
+  flagshipId?: string
+): string {
+  return deflateHash(encodeV4(fleet, officers, captain, flagshipId))
+}
+
+/** Legacy v3 encoder (ships only), kept for backward-compat tests/benchmarks. */
+export function encodeFleetToHashV3(fleet: fleetEntry[]): string {
+  const out: number[] = [V3_TAG]
+  encodeShipBlock(out, fleet)
+  return deflateHash(Uint8Array.from(out))
 }
 
 export function decodeFleetIds(hash: string): string[] | null {
@@ -369,6 +547,10 @@ export function decodeFleetIds(hash: string): string[] | null {
 }
 
 export function decodeFleetEntries(hash: string): DecodedEntry[] | null {
+  return decodeFleet(hash)?.entries ?? null
+}
+
+export function decodeFleet(hash: string): DecodedFleet | null {
   try {
     let raw = hash.trim()
     if (raw.startsWith("#")) raw = raw.slice(1)
@@ -376,7 +558,14 @@ export function decodeFleetEntries(hash: string): DecodedEntry[] | null {
     if (!raw) return null
     const bytes = fromBase64Url(raw)
     const inflated = pako.inflate(bytes)
-    if (inflated.length >= 2 && inflated[0] === V3_TAG) return decodeV3(inflated)
+    if (inflated.length >= 2 && inflated[0] === V3_TAG)
+      return {
+        entries: decodeV3(inflated),
+        officers: [],
+        captain: null,
+        flagshipIndex: null
+      }
+    if (inflated.length >= 2 && inflated[0] === V4_TAG) return decodeV4(inflated)
     const json = new TextDecoder().decode(inflated)
     const parsed = JSON.parse(json) as Payload
     if (parsed.v === 2 && Array.isArray(parsed.f)) {
@@ -396,13 +585,14 @@ export function decodeFleetEntries(hash: string): DecodedEntry[] | null {
           smods: sanitizeSmods(e.sm),
         })
       }
-      return out
+      return { entries: out, officers: [], captain: null, flagshipIndex: null }
     }
     if (parsed.v === 1 && Array.isArray((parsed as PayloadV1).f)) {
       // v1 backward compat: only hullIds
-      return (parsed as PayloadV1).f
+      const entries = (parsed as PayloadV1).f
         .filter((x) => typeof x === "string")
         .map((hullId) => ({ hullId, capacitors: 0, vents: 0, cr: 70, customName: "", weapons: {}, fighters: [], hullmods: [], smods: [] }))
+      return { entries, officers: [], captain: null, flagshipIndex: null }
     }
     return null
   } catch {
@@ -413,8 +603,11 @@ export function decodeFleetEntries(hash: string): DecodedEntry[] | null {
 export function hydrateFleet(
   ids: string[] | DecodedEntry[],
   allShips: ship[],
-  allStats: shipStats[]
-): fleetEntry[] {
+  allStats: shipStats[],
+  roster: DecodedOfficer[] = [],
+  captain: DecodedOfficer | null = null,
+  flagshipIndex: number | null = null
+): HydratedFleet {
   const entries: DecodedEntry[] =
     ids.length === 0
       ? []
@@ -422,8 +615,16 @@ export function hydrateFleet(
         ? (ids as string[]).map((hullId) => ({ hullId, capacitors: 0, vents: 0, cr: 70, customName: "", weapons: {}, fighters: [], hullmods: [], smods: [] }))
         : (ids as DecodedEntry[])
   const shipById = new Map(allShips.map((s) => [s.hullId, s]))
+  const officers: officer[] = roster.map((o) => ({ ...o, id: crypto.randomUUID() }))
+  // An officer can only command one ship; drop duplicate references from
+  // hand-edited or corrupt links rather than cloning the officer.
+  const usedOfficerIndexes = new Set<number>()
   const out: fleetEntry[] = []
-  for (const entry of entries) {
+  // Entries with unknown hulls are skipped, so map input index -> new id
+  // before resolving the flagship index.
+  const idByInputIndex = new Map<number, string>()
+  for (let i = 0; i < entries.length; i++) {
+    const entry = entries[i]
     const { hullId, capacitors, vents, cr, customName, weapons, fighters, hullmods, smods } = entry
     const meta = shipById.get(hullId)
     if (!meta) {
@@ -440,9 +641,41 @@ export function hydrateFleet(
     const cleanHullmods = sanitizeHullmods(hullmods).filter(
       (h) => !smodSet.has(h)
     )
-    out.push({ id: newFleetId(), ship: { meta, stats }, cr, capacitors, vents, customName, weapons, fighters, hullmods: cleanHullmods, smods: cleanSmods })
+    let assignedOfficerId: string | undefined
+    const officerIndex = entry.assignedOfficerIndex
+    if (
+      officerIndex !== undefined &&
+      officerIndex >= 0 &&
+      officerIndex < officers.length &&
+      !usedOfficerIndexes.has(officerIndex)
+    ) {
+      usedOfficerIndexes.add(officerIndex)
+      assignedOfficerId = officers[officerIndex].id
+    }
+    const id = newFleetId()
+    idByInputIndex.set(i, id)
+    out.push({
+      id,
+      ship: { meta, stats },
+      cr,
+      capacitors,
+      vents,
+      customName,
+      weapons,
+      fighters,
+      hullmods: cleanHullmods,
+      smods: cleanSmods,
+      ...(assignedOfficerId ? { assignedOfficerId } : {})
+    })
   }
-  return out
+  const flagshipId =
+    flagshipIndex != null ? idByInputIndex.get(flagshipIndex) : undefined
+  return {
+    fleet: out,
+    officers,
+    captain: captain ? { ...captain, id: crypto.randomUUID() } : null,
+    ...(flagshipId ? { flagshipId } : {})
+  }
 }
 
 function sanitizeFighters(fg: unknown): string[] {

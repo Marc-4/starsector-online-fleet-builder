@@ -7,8 +7,9 @@ import {
   getSensorProfile,
   getVentMult
 } from "#/hullModData"
+import { getOfficerMaxCrBonus } from "#/lib/officerEffects"
 import { getModifiedStat } from "#/lib/statModifier"
-import type { completeShip } from "#/types"
+import type { completeShip, officer } from "#/types"
 
 type Stats = completeShip["stats"]
 
@@ -209,7 +210,8 @@ export default function ShipInfoCard({
   capacitors = 0,
   vents = 0,
   fightersOp = 0,
-  convertedBayFightersOp
+  convertedBayFightersOp,
+  officer
 }: {
   ship: completeShip
   baseShip?: completeShip
@@ -220,6 +222,8 @@ export default function ShipInfoCard({
   vents?: number
   fightersOp?: number
   convertedBayFightersOp?: number
+  /** Assigned commander; adds max-CR from skills. */
+  officer?: officer
 }) {
   const s = ship.stats
   const m = ship.meta
@@ -299,8 +303,11 @@ export default function ShipInfoCard({
               label="Maximum CR"
               value={
                 <span className="text-cyan-50">
-                  {getMaxCr(hullmodIds)}%
-                  <ModMark base={100} current={getMaxCr(hullmodIds)} />
+                  {getMaxCr(hullmodIds) + getOfficerMaxCrBonus(officer)}%
+                  <ModMark
+                    base={100}
+                    current={getMaxCr(hullmodIds) + getOfficerMaxCrBonus(officer)}
+                  />
                 </span>
               }
             />

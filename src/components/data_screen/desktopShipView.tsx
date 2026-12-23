@@ -1,7 +1,10 @@
+import { useState } from "react"
 import { getCrPenalty, getMaxCr } from "#/hullModData"
+import { getOfficerMaxCrBonus } from "#/lib/officerEffects"
 import type {
   fleetEntry,
   hullMod,
+  officer,
   shipStats,
   weapon,
   weaponSlot,
@@ -14,10 +17,7 @@ import type {
   SmoddedHullmod
 } from "../../hooks/useLoadoutOp"
 import { MAX_ZOOM_DESKTOP, MIN_ZOOM, ZOOM_STEP } from "../../hooks/useShipZoom"
-import { useState } from "react"
-import type { officer } from "#/types"
 import CommonButton from "../commonBtn"
-import OfficerSelectionModal from "../modals/officerSelectionModal"
 import ActiveShipModals from "./activeShipModals"
 import CombatReadinessBar from "./combatReadinessBar"
 import FighterBayColumn from "./fighterBayColumn"
@@ -89,20 +89,36 @@ export type DesktopShipViewProps = {
   onBuildIn: (id: string) => void
   onHullmodsChange: (hullmods: string[]) => void
   onCustomNameChange: (value: string) => void
-  onOfficerChange: (officer: officer | undefined) => void
+  /** Commander assigned to this ship (resolved from the fleet roster). */
+  assignedOfficer?: officer
+  onOpenOfficer: () => void
   onStrip: () => void
 }
 
 export default function DesktopShipView(p: DesktopShipViewProps) {
   const { activeTile, moddedShip } = p
-  const [showOfficer, setShowOfficer] = useState(false)
+  // Tooltip sits opposite the hovered slot so it never covers the ship:
+  // slot left of the centerline -> popup on the right, and vice versa.
+  const [tooltipSide, setTooltipSide] = useState<"left" | "right">("left")
+  const onSlotHover = (slot: weaponSlot, weapon: weapon | undefined) => {
+    p.setHoveredWeapon(weapon)
+    // Slot locations are [forward, lateral]; the lateral offset maps to the
+    // horizontal axis as centerX - locations[1] (same math as ShipDisplay).
+    // Divide at the ship's middle section, not its anchor point.
+    const { center, width } = activeTile.ship.meta
+    const lateral = slot.locations?.[1]
+    if (lateral !== undefined && center?.[0] !== undefined && width > 0) {
+      const slotX = center[0] - lateral
+      setTooltipSide(slotX < width / 2 ? "right" : "left")
+    }
+  }
   return (
     <>
       <div className="absolute top-1 left-1 right-1 z-20 flex flex-col gap-2 min-[1127px]:flex-row min-[1127px]:items-start min-[1127px]:justify-between pointer-events-none">
         <div className="pointer-events-auto max-[1127px]:w-fit max-[1127px]:self-end origin-top-left">
           <CombatReadinessBar
             cr={Math.max(0, activeTile.cr - getCrPenalty(p.allModIds))}
-            maxCr={getMaxCr(p.allModIds)}
+            maxCr={getMaxCr(p.allModIds) + getOfficerMaxCrBonus(p.assignedOfficer)}
           />
         </div>
         <div className="pointer-events-auto flex flex-col lg:ml-auto max-[1127px]:self-end origin-top-right">
@@ -142,30 +158,17 @@ export default function DesktopShipView(p: DesktopShipViewProps) {
               vents={activeTile.vents}
               fightersOp={p.fightersOp}
               convertedBayFightersOp={p.convertedBayFightersOp}
+              officer={p.assignedOfficer}
             />
           </div>
         </>
       )}
       <div className="absolute left-2 top-20 flex flex-col gap-1">
         <OfficerPortrait
-          officer={activeTile.assignedOfficer}
-          onClick={() => setShowOfficer(true)}
+          officer={p.assignedOfficer}
+          onClick={p.onOpenOfficer}
         />
       </div>
-      {showOfficer && (
-        <OfficerSelectionModal
-          officer={activeTile.assignedOfficer}
-          onClose={() => setShowOfficer(false)}
-          onSave={(officer) => {
-            p.onOfficerChange(officer)
-            setShowOfficer(false)
-          }}
-          onRemove={() => {
-            p.onOfficerChange(undefined)
-            setShowOfficer(false)
-          }}
-        />
-      )}
       <div className="flex flex-col gap-1 absolute left-2 top-60 w-fit h-fit">
         <FighterBayColumn
           entryId={activeTile.id}
@@ -195,14 +198,16 @@ export default function DesktopShipView(p: DesktopShipViewProps) {
             p.setSelectedSlot(slot)
           }}
           onSlotShiftClick={p.handleSlotShiftClick}
-          onSlotHover={(_slot, weapon) => p.setHoveredWeapon(weapon)}
+          onSlotHover={onSlotHover}
           onSlotRightClick={p.handleSlotRightClick}
           mountedWeaponIds={activeTile.weapons ?? {}}
         />
       </div>
       {(p.hoveredWeapon || p.hoveredWing || p.hoveredHullmod) &&
         !p.selectedSlot && (
-          <div className="absolute left-1 top-16 z-30 w-[35%] lg:w-[50%] xl:w-[45%] h-fit overflow-auto pointer-events-none">
+          <div
+            className={`absolute top-16 z-30 w-[35%] lg:w-[50%] xl:w-[45%] h-fit overflow-auto pointer-events-none ${tooltipSide === "right" ? "right-1" : "left-1"}`}
+          >
             <HoverTooltipPanel
               weapon={p.hoveredWeapon}
               wing={p.hoveredWing}

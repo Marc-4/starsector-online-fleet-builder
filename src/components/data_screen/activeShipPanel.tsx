@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react"
 import { getAllShipStats } from "#/lib/csvParser"
+import type { officerCaps } from "#/lib/officerParser"
 import type { fleetEntry, officer, shipStats, weaponSlot } from "#/types"
 import { useLayoutMode } from "../../hooks/useLayoutMode"
 import { useLoadoutActions } from "../../hooks/useLoadoutActions"
@@ -7,11 +8,18 @@ import { useLoadoutOp } from "../../hooks/useLoadoutOp"
 import { MAX_ZOOM_DESKTOP, useShipZoom } from "../../hooks/useShipZoom"
 import { useShiftMount, useSlotSelection } from "../../hooks/useSlotSelection"
 import { useStatClusterProps } from "../../hooks/useStatClusterProps"
+import OfficerSelectionModal from "../modals/officerSelectionModal"
 import CompactShipView from "./compactShipView"
 import DesktopShipView from "./desktopShipView"
 
 type Props = {
   activeTile: fleetEntry
+  /** Commander assigned to this ship, resolved from the fleet roster. */
+  officer?: officer
+  /** Fleet officer roster, for assigning an existing officer. */
+  roster: officer[]
+  /** Fleet-wide caps granted by the captain's skills. */
+  caps: officerCaps
   onCapacitorsIncrement: (e?: React.MouseEvent) => void
   onCapacitorsDecrement: (e?: React.MouseEvent) => void
   onVentsIncrement: (e?: React.MouseEvent) => void
@@ -21,12 +29,16 @@ type Props = {
   onFightersChange: (fighters: string[]) => void
   onHullmodsChange: (hullmods: string[]) => void
   onSmodsChange: (smods: string[]) => void
-  onOfficerChange: (officer: officer | undefined) => void
+  onOfficerSave: (officer: officer) => void
+  onOfficerRemove: () => void
   onStrip: () => void
 }
 
 export default function ActiveShipPanel({
   activeTile,
+  officer,
+  roster,
+  caps,
   onCapacitorsIncrement,
   onCapacitorsDecrement,
   onVentsIncrement,
@@ -36,7 +48,8 @@ export default function ActiveShipPanel({
   onFightersChange,
   onHullmodsChange,
   onSmodsChange,
-  onOfficerChange,
+  onOfficerSave,
+  onOfficerRemove,
   onStrip
 }: Props) {
   const { zoom, setZoom, handleWheel, handlePinchMove, handlePinchStart } =
@@ -49,9 +62,10 @@ export default function ActiveShipPanel({
   const [showHullmods, setShowHullmods] = useState(false)
   const [showBuildIn, setShowBuildIn] = useState(false)
   const [showInfo, setShowInfo] = useState(false)
+  const [showOfficer, setShowOfficer] = useState(false)
   const [allShipStats, setAllShipStats] = useState<shipStats[]>([])
 
-  const loadout = useLoadoutOp(activeTile)
+  const loadout = useLoadoutOp(activeTile, officer)
   const {
     allWeaponStats,
     allWingStats,
@@ -226,37 +240,67 @@ export default function ActiveShipPanel({
     onBuildIn: (id: string) => actions.handleBuildIn(id, () => setShowBuildIn(false)),
     onHullmodsChange,
     onCustomNameChange,
+    assignedOfficer: officer,
+    onOpenOfficer: () => setShowOfficer(true),
     onStrip
   }
 
+  const officerModal = showOfficer && (
+    <OfficerSelectionModal
+      officer={officer}
+      roster={roster}
+      ship={activeTile.ship}
+      caps={caps}
+      pickExisting
+      onClose={() => setShowOfficer(false)}
+      onSave={(next) => {
+        onOfficerSave(next)
+        setShowOfficer(false)
+      }}
+      onRemove={
+        officer
+          ? () => {
+              onOfficerRemove()
+              setShowOfficer(false)
+            }
+          : undefined
+      }
+    />
+  )
+
   if (compact) {
     return (
-      <CompactShipView
-        {...shared}
-        visibleSlots={visibleSlots}
-        compactTab={compactTab}
-        setCompactTab={setCompactTab}
-        tabsRef={tabsRef}
-        slotAction={sel.slotAction}
-        slotInfoWeapon={sel.slotInfoWeapon}
-        slotInfoLoading={sel.slotInfoLoading}
-        closeSlotAction={sel.closeSlotAction}
-        clearSlotInfo={sel.clearSlotInfo}
-        openSlot={openSlot}
-        openSlotInfo={sel.openSlotInfo}
-      />
+      <>
+        <CompactShipView
+          {...shared}
+          visibleSlots={visibleSlots}
+          compactTab={compactTab}
+          setCompactTab={setCompactTab}
+          tabsRef={tabsRef}
+          slotAction={sel.slotAction}
+          slotInfoWeapon={sel.slotInfoWeapon}
+          slotInfoLoading={sel.slotInfoLoading}
+          closeSlotAction={sel.closeSlotAction}
+          clearSlotInfo={sel.clearSlotInfo}
+          openSlot={openSlot}
+          openSlotInfo={sel.openSlotInfo}
+        />
+        {officerModal}
+      </>
     )
   }
 
   return (
-    <DesktopShipView
-      {...shared}
-      wingOpOf={wingOpOf}
-      showInfo={showInfo}
-      setShowInfo={setShowInfo}
-      handlePinchStart={handlePinchStart}
-      handlePinchMove={handlePinchMove}
-      onOfficerChange={onOfficerChange}
-    />
+    <>
+      <DesktopShipView
+        {...shared}
+        wingOpOf={wingOpOf}
+        showInfo={showInfo}
+        setShowInfo={setShowInfo}
+        handlePinchStart={handlePinchStart}
+        handlePinchMove={handlePinchMove}
+      />
+      {officerModal}
+    </>
   )
 }
