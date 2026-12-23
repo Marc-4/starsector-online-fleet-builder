@@ -4,6 +4,7 @@ import { getShipStats } from "./csvParser"
 import {
   HULL_IDS,
   HULLMOD_IDS,
+  NAME_IDS,
   PERSONALITY_IDS,
   PORTRAIT_IDS,
   SKILL_IDS,
@@ -97,6 +98,11 @@ const V3_TAG = 0x03
 // [0x04][officerCount][officers...][v3 ship block][officerIdx+1 per ship]
 // [captain? 0/1][captain...]
 const V4_TAG = 0x04
+// v5 = same container as v4, with a compact officer payload:
+// head byte packs type(2) + gender(1) + level(4), names are dictionary refs,
+// and elite skills are a bitmask over the taken skills.
+const V5_TAG = 0x05
+type OfficerEncoding = 4 | 5
 const OFFICER_TYPE_ORDER: officerType[] = ["officer", "captain", "ai-core"]
 const MAX_OFFICERS = 64
 const MAX_SKILLS_PER_OFFICER = 32
@@ -125,6 +131,7 @@ const hullmodIndex = new Map(HULLMOD_IDS.map((id, i) => [id, i]))
 const skillIndex = new Map(SKILL_IDS.map((id, i) => [id, i]))
 const portraitIndex = new Map(PORTRAIT_IDS.map((id, i) => [id, i]))
 const personalityIndex = new Map(PERSONALITY_IDS.map((id, i) => [id, i]))
+const nameIndex = new Map(NAME_IDS.map((id, i) => [id, i]))
 const textEncoder = new TextEncoder()
 
 function writeVarint(out: number[], v: number): void {
@@ -333,10 +340,21 @@ function uniqueStrings(values: unknown, cap: number): string[] {
   return out
 }
 
-function encodeOfficer(out: number[], o: officer): void {
+function encodeOfficer(
+  out: number[],
+  o: officer,
+  version: OfficerEncoding
+): void {
   const typeIdx = Math.max(0, OFFICER_TYPE_ORDER.indexOf(o.type ?? "officer"))
-  out.push((typeIdx & 0x03) | (o.gender === "f" ? 0x04 : 0))
-  out.push(clampInt(o.level, 1))
+  const level = clampInt(o.level, 1)
+  const typeAndGender = (typeIdx & 0x03) | (o.gender === "f" ? 0x04 : 0)
+  if (version === 4) {
+    out.push(typeAndGender)
+    out.push(level)
+  } else {
+    // v5: type(2 bits) + gender(1) + level(4)
+    out.push(typeAndGender | ((level & 0x0f) << 3))
+  }
   writeRef(
     out,
     personalityIndex,
@@ -349,27 +367,43 @@ function encodeOfficer(out: number[], o: officer): void {
     PORTRAIT_IDS.length,
     o.portrait || PORTRAIT_IDS[0] || "portrait_generic.png"
   )
-  writeString(out, o.firstName ?? "")
-  writeString(out, o.lastName ?? "")
+  if (version === 4) {
+    writeString(out, o.firstName ?? "")
+    writeString(out, o.lastName ?? "")
+  } else {
+    writeRef(out, nameIndex, NAME_IDS.length, o.firstName || NAME_IDS[0] || "John")
+    writeRef(out, nameIndex, NAME_IDS.length, o.lastName || NAME_IDS[0] || "Smith")
+  }
   const skills = uniqueStrings(o.skills, MAX_SKILLS_PER_OFFICER)
   writeVarint(out, skills.length)
   for (const s of skills) writeRef(out, skillIndex, SKILL_IDS.length, s)
   const elites = uniqueStrings(o.eliteSkills, MAX_SKILLS_PER_OFFICER).filter(
     (s) => skills.includes(s)
   )
-  writeVarint(out, elites.length)
-  for (const s of elites) writeRef(out, skillIndex, SKILL_IDS.length, s)
+  if (version === 4) {
+    writeVarint(out, elites.length)
+    for (const s of elites) writeRef(out, skillIndex, SKILL_IDS.length, s)
+  } else {
+    // v5: elite skills are a bitmask over `skills`
+    const mask = new Uint8Array(Math.ceil(skills.length / 8))
+    for (const s of elites) {
+      const i = skills.indexOf(s)
+      if (i >= 0) mask[i >> 3] |= 1 << (i & 7)
+    }
+    for (const b of mask) out.push(b)
+  }
 }
 
-function encodeV4(
+function encodeFleetPayload(
+  version: OfficerEncoding,
   fleet: fleetEntry[],
   officers: officer[],
   captain: officer | null,
   flagshipId?: string
 ): Uint8Array {
-  const out: number[] = [V4_TAG]
+  const out: number[] = [version === 4 ? V4_TAG : V5_TAG]
   writeVarint(out, officers.length)
-  for (const o of officers) encodeOfficer(out, o)
+  for (const o of officers) encodeOfficer(out, o, version)
   encodeShipBlock(out, fleet)
   const indexById = new Map(officers.map((o, i) => [o.id, i]))
   for (const e of fleet) {
@@ -378,7 +412,7 @@ function encodeV4(
   }
   if (captain) {
     out.push(1)
-    encodeOfficer(out, captain)
+    encodeOfficer(out, captain, version)
   } else {
     out.push(0)
   }
@@ -466,25 +500,40 @@ function decodeV3(bytes: Uint8Array): DecodedEntry[] {
   return entries
 }
 
-function decodeOfficer(r: V3Reader): DecodedOfficer {
+function decodeOfficer(r: V3Reader, version: OfficerEncoding): DecodedOfficer {
   const head = r.u8()
   const type = OFFICER_TYPE_ORDER[head & 0x03] ?? "officer"
   const gender = head & 0x04 ? "f" : "m"
-  const level = Math.min(Math.max(1, r.u8()), 15)
+  const level =
+    version === 4
+      ? Math.min(Math.max(1, r.u8()), 15)
+      : Math.min(Math.max(1, (head >> 3) & 0x0f), 15)
   const personality = r.ref(PERSONALITY_IDS)
   const portrait = r.ref(PORTRAIT_IDS)
-  const firstName = r.str()
-  const lastName = r.str()
+  const firstName = version === 4 ? r.str() : r.ref(NAME_IDS)
+  const lastName = version === 4 ? r.str() : r.ref(NAME_IDS)
   const skillCount = r.varint()
-  if (skillCount > MAX_SKILLS_PER_OFFICER) throw new Error("v4: too many skills")
+  if (skillCount > MAX_SKILLS_PER_OFFICER)
+    throw new Error(`v${version}: too many skills`)
   const skills: string[] = []
   for (let i = 0; i < skillCount; i++) skills.push(r.ref(SKILL_IDS))
-  const eliteCount = r.varint()
-  if (eliteCount > MAX_SKILLS_PER_OFFICER) throw new Error("v4: too many elite skills")
   const eliteSkills: string[] = []
-  for (let i = 0; i < eliteCount; i++) {
-    const id = r.ref(SKILL_IDS)
-    if (skills.includes(id) && !eliteSkills.includes(id)) eliteSkills.push(id)
+  if (version === 4) {
+    const eliteCount = r.varint()
+    if (eliteCount > MAX_SKILLS_PER_OFFICER)
+      throw new Error("v4: too many elite skills")
+    for (let i = 0; i < eliteCount; i++) {
+      const id = r.ref(SKILL_IDS)
+      if (skills.includes(id) && !eliteSkills.includes(id)) eliteSkills.push(id)
+    }
+  } else {
+    // v5: elite bitmask over `skills`
+    const maskBytes = Math.ceil(skillCount / 8)
+    const mask: number[] = []
+    for (let i = 0; i < maskBytes; i++) mask.push(r.u8())
+    for (let i = 0; i < skillCount; i++) {
+      if (mask[i >> 3] & (1 << (i & 7))) eliteSkills.push(skills[i])
+    }
   }
   return {
     firstName,
@@ -499,21 +548,27 @@ function decodeOfficer(r: V3Reader): DecodedOfficer {
   }
 }
 
-function decodeV4(bytes: Uint8Array): DecodedFleet {
+function decodeFleetPayload(
+  bytes: Uint8Array,
+  version: OfficerEncoding
+): DecodedFleet {
   const r = new V3Reader(bytes)
-  if (r.u8() !== V4_TAG) throw new Error("v4: bad tag")
+  const tag = version === 4 ? V4_TAG : V5_TAG
+  if (r.u8() !== tag) throw new Error(`v${version}: bad tag`)
   const officerCount = r.varint()
-  if (officerCount > MAX_OFFICERS) throw new Error("v4: too many officers")
+  if (officerCount > MAX_OFFICERS)
+    throw new Error(`v${version}: too many officers`)
   const officers: DecodedOfficer[] = []
-  for (let i = 0; i < officerCount; i++) officers.push(decodeOfficer(r))
+  for (let i = 0; i < officerCount; i++)
+    officers.push(decodeOfficer(r, version))
   const entries = decodeShipBlock(r)
   for (const entry of entries) {
     const idx = r.varint()
     if (idx > 0 && idx <= officers.length) entry.assignedOfficerIndex = idx - 1
   }
   const hasCaptain = r.u8()
-  if (hasCaptain > 1) throw new Error("v4: bad captain flag")
-  const captain = hasCaptain === 1 ? decodeOfficer(r) : null
+  if (hasCaptain > 1) throw new Error(`v${version}: bad captain flag`)
+  const captain = hasCaptain === 1 ? decodeOfficer(r, version) : null
   // Flagship index was added after the first v4 links; decode it only when
   // present so older links keep working.
   let flagshipIndex: number | null = null
@@ -521,7 +576,7 @@ function decodeV4(bytes: Uint8Array): DecodedFleet {
     const idx = r.varint()
     if (idx > 0 && idx <= entries.length) flagshipIndex = idx - 1
   }
-  if (!r.done) throw new Error("v4: trailing bytes")
+  if (!r.done) throw new Error(`v${version}: trailing bytes`)
   return { entries, officers, captain, flagshipIndex }
 }
 
@@ -531,7 +586,21 @@ export function encodeFleetToHash(
   captain: officer | null = null,
   flagshipId?: string
 ): string {
-  return deflateHash(encodeV4(fleet, officers, captain, flagshipId))
+  return deflateHash(
+    encodeFleetPayload(5, fleet, officers, captain, flagshipId)
+  )
+}
+
+/** Legacy v4 encoder (unoptimized officer payload), kept for compat tests. */
+export function encodeFleetToHashV4(
+  fleet: fleetEntry[],
+  officers: officer[] = [],
+  captain: officer | null = null,
+  flagshipId?: string
+): string {
+  return deflateHash(
+    encodeFleetPayload(4, fleet, officers, captain, flagshipId)
+  )
 }
 
 /** Legacy v3 encoder (ships only), kept for backward-compat tests/benchmarks. */
@@ -565,7 +634,10 @@ export function decodeFleet(hash: string): DecodedFleet | null {
         captain: null,
         flagshipIndex: null
       }
-    if (inflated.length >= 2 && inflated[0] === V4_TAG) return decodeV4(inflated)
+    if (inflated.length >= 2 && inflated[0] === V4_TAG)
+      return decodeFleetPayload(inflated, 4)
+    if (inflated.length >= 2 && inflated[0] === V5_TAG)
+      return decodeFleetPayload(inflated, 5)
     const json = new TextDecoder().decode(inflated)
     const parsed = JSON.parse(json) as Payload
     if (parsed.v === 2 && Array.isArray(parsed.f)) {

@@ -203,6 +203,11 @@ export default function OfficerSelectionModal({
 
   const rerollNameAndPortrait = async () => {
     if (!draft) return
+    // AI cores have no custom name; only their portrait is rerollable.
+    if (draft.type === "ai-core") {
+      setDraft({ ...draft, portrait: randomAiPortrait() })
+      return
+    }
     const { first, last, gender } = await randomOfficerName({
       gender: draft.gender
     })
@@ -211,8 +216,7 @@ export default function OfficerSelectionModal({
       firstName: first,
       lastName: last,
       gender,
-      portrait:
-        draft.type === "ai-core" ? randomAiPortrait() : randomPortrait()
+      portrait: randomPortrait()
     })
   }
 
@@ -518,6 +522,46 @@ export default function OfficerSelectionModal({
                       />
                     </button>
                     <div className="flex flex-col gap-2 flex-1 min-w-0">
+                      {draft.type === "ai-core" ? (
+                        <p className="text-sm text-cyan-100">AI Core</p>
+                      ) : (
+                        <div className="grid grid-cols-2 gap-2">
+                          <label className="min-w-0">
+                            <span className="block text-[10px] uppercase tracking-wide text-cyan-200/60">
+                              First name
+                            </span>
+                            <input
+                              type="text"
+                              maxLength={10}
+                              value={draft.firstName}
+                              onChange={(e) =>
+                                setDraft({
+                                  ...draft,
+                                  firstName: e.currentTarget.value.slice(0, 20)
+                                })
+                              }
+                              className="w-full border border-cyan-800 bg-transparent px-2 py-1 text-sm text-cyan-100 outline-none focus:border-cyan-400"
+                            />
+                          </label>
+                          <label className="min-w-0">
+                            <span className="block text-[10px] uppercase tracking-wide text-cyan-200/60">
+                              Last name
+                            </span>
+                            <input
+                              type="text"
+                              maxLength={10}
+                              value={draft.lastName}
+                              onChange={(e) =>
+                                setDraft({
+                                  ...draft,
+                                  lastName: e.currentTarget.value.slice(0, 20)
+                                })
+                              }
+                              className="w-full border border-cyan-800 bg-transparent px-2 py-1 text-sm text-cyan-100 outline-none focus:border-cyan-400"
+                            />
+                          </label>
+                        </div>
+                      )}
                       {typeOptions.length > 1 && (
                         <div className="flex gap-2 items-center">
                           <span className="text-xs text-cyan-200/70">Type</span>

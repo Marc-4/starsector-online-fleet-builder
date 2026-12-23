@@ -547,7 +547,9 @@ export function normalizeOfficerType(
     level,
     skills,
     eliteSkills,
-    ...(type === "ai-core" ? { personality: "reckless" } : {}),
+    ...(type === "ai-core"
+      ? { personality: "reckless", firstName: "AI", lastName: "Core" }
+      : {}),
   }
 }
 

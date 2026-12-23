@@ -2,12 +2,14 @@
 // Executed via scripts/bench-fleet-hash.mjs (vite ssrLoadModule). Run: npm run bench:hash
 import * as pako from "pako"
 import {
+  decodeFleet,
   decodeFleetEntries,
   encodeFleetToHash,
   encodeFleetToHashV2,
+  encodeFleetToHashV4,
   type DecodedEntry
 } from "../src/lib/fleetCodec"
-import type { fleetEntry } from "../src/types"
+import type { fleetEntry, officer } from "../src/types"
 
 function toBase64Url(bytes: Uint8Array): string {
   let bin = ""
@@ -103,6 +105,41 @@ function checkRoundTrip(label: string, fleet: fleetEntry[]): { v2: number; v3: n
   return { v2: v2.length, v3: v3.length }
 }
 
+const SKILLS = ["helmsmanship","combat_endurance","impact_mitigation","field_modulation","point_defense","target_analysis","ballistic_mastery","systems_expertise","missile_specialization","gunnery_implants","energy_weapon_mastery","ordnance_expert","polarized_armor","damage_control","wolfpack_tactics"]
+const FIRSTS = ["Arcturus","Dawn","Lindsay","Istanu","Balze","Siddhartha","Cassandra","Maximilian"]
+const LASTS = ["Sideris","Given-to-god","Balmat","Evdemar","Vance","Karr","Okafor","Reyes"]
+
+function mkOfficer(i: number, type: officer["type"], skillCount: number): officer {
+  const skills = Array.from({ length: skillCount }, (_, k) => SKILLS[(i + k) % SKILLS.length])
+  return {
+    id: `bench-${type}-${i}`,
+    // unique first/last pairs so compression can't cheat by repeating names
+    firstName: FIRSTS[i % FIRSTS.length],
+    lastName: LASTS[Math.floor(i / FIRSTS.length) % LASTS.length],
+    gender: i % 2 ? "f" : "m",
+    portrait: ["portrait_hegemony01.png","portrait_pirate12.png","portrait_corporate05.png","portrait_ai2b.png"][i % 4],
+    personality: ["steady","aggressive","cautious","reckless"][i % 4],
+    type,
+    level: type === "captain" ? 15 : type === "ai-core" ? 9 : 6,
+    skills,
+    eliteSkills: skills.slice(0, type === "captain" ? 4 : 1)
+  }
+}
+
+function checkOfficerSize(label: string, fleet: fleetEntry[], officers: officer[], captain: officer | null): { v4: number; v5: number } {
+  const v4 = encodeFleetToHashV4(fleet, officers, captain, fleet[0]?.id)
+  const v5 = encodeFleetToHash(fleet, officers, captain, fleet[0]?.id)
+  const decoded = decodeFleet(`#fleet=${v5}`)
+  const ok =
+    decoded !== null &&
+    decoded.officers.length === officers.length &&
+    (captain === null) === (decoded.captain === null) &&
+    decoded.flagshipIndex === 0
+  console.log(`${ok ? "PASS" : "FAIL"} officer round-trip ${label} (v4 ${v4.length} chars, v5 ${v5.length} chars)`)
+  if (!ok) process.exitCode = 1
+  return { v4: v4.length, v5: v5.length }
+}
+
 export async function run(): Promise<void> {
   // worst case: 30 DIFFERENT fitted hulls with distinct names/loadouts
   // (identical ships deflate well; diversity is what blows URLs up)
@@ -169,6 +206,19 @@ export async function run(): Promise<void> {
   const h = checkRoundTrip("hullmod-heavy 4-ship", modded)
   const s = checkRoundTrip("smod 3-ship", smodded)
 
+  // officers: full roster + captain, then the maximum roster
+  const captain = mkOfficer(0, "captain", 15)
+  const fullOfficers = [
+    ...Array.from({ length: 8 }, (_, i) => mkOfficer(i, "officer", 5)),
+    mkOfficer(0, "ai-core", 9)
+  ]
+  const maxOfficers = [
+    ...Array.from({ length: 10 }, (_, i) => mkOfficer(i, "officer", 6)),
+    ...Array.from({ length: 15 }, (_, i) => mkOfficer(i, "ai-core", 9))
+  ]
+  const fullOfficerLen = checkOfficerSize("30 ships + 9 officers + captain", worst, fullOfficers, captain)
+  const maxOfficerLen = checkOfficerSize("30 ships + max roster + captain", worst, maxOfficers, captain)
+
   const empty = encodeFleetToHash([])
   const emptyBack = decodeFleetEntries(empty)
   console.log(`${Array.isArray(emptyBack) && emptyBack.length === 0 ? "PASS" : "FAIL"} round-trip empty fleet (${empty.length} chars)`)
@@ -190,4 +240,6 @@ export async function run(): Promise<void> {
     const pct = Math.round((1 - r.v3 / r.v2) * 100)
     console.log(`${label}: v2=${r.v2} v3=${r.v3} (-${pct}%)`)
   }
+  console.log(`officers full: v4=${fullOfficerLen.v4} v5=${fullOfficerLen.v5}`)
+  console.log(`officers max:  v4=${maxOfficerLen.v4} v5=${maxOfficerLen.v5}`)
 }

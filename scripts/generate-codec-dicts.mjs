@@ -136,6 +136,22 @@ try {
   /* ignore */
 }
 
+// --- officer names: person_names.csv names (first + last share one table) ---
+const nameIds = []
+try {
+  const rows = parseCsv(await readFile(path.join(dataDir, "characters/person_names.csv"), "utf8"))
+  const header = rows[0].map((h) => h.trim().toLowerCase())
+  const nameCol = header.indexOf("name")
+  if (nameCol >= 0) {
+    for (const r of rows.slice(1)) {
+      const id = r[nameCol]?.trim()
+      if (id && !id.startsWith("#")) nameIds.push(id)
+    }
+  }
+} catch {
+  /* ignore */
+}
+
 // --- officer personalities: personalities.csv ids ---
 const personalityIds = []
 try {
@@ -170,6 +186,7 @@ const HULLMOD_IDS = stableMerge(await readExisting(outFile, "HULLMOD_IDS"), sort
 const SKILL_IDS = stableMerge(await readExisting(outFile, "SKILL_IDS"), sortIds(skillIds))
 const PORTRAIT_IDS = stableMerge(await readExisting(outFile, "PORTRAIT_IDS"), sortIds(portraitIds))
 const PERSONALITY_IDS = stableMerge(await readExisting(outFile, "PERSONALITY_IDS"), sortIds(personalityIds))
+const NAME_IDS = stableMerge(await readExisting(outFile, "NAME_IDS"), sortIds(nameIds))
 
 // Preserve existing indexes so previously shared links keep decoding:
 // existing ids stay in place, only unseen ids are appended (sorted).
@@ -201,7 +218,8 @@ export const HULLMOD_IDS: string[] = ${JSON.stringify(HULLMOD_IDS)}
 export const SKILL_IDS: string[] = ${JSON.stringify(SKILL_IDS)}
 export const PORTRAIT_IDS: string[] = ${JSON.stringify(PORTRAIT_IDS)}
 export const PERSONALITY_IDS: string[] = ${JSON.stringify(PERSONALITY_IDS)}
+export const NAME_IDS: string[] = ${JSON.stringify(NAME_IDS)}
 `
 
 await writeFile(outFile, content, "utf8")
-console.log(`Wrote ${HULL_IDS.length} hulls + ${WEAPON_IDS.length} weapons + ${WING_IDS.length} wings + ${HULLMOD_IDS.length} hullmods + ${SKILL_IDS.length} skills + ${PORTRAIT_IDS.length} portraits + ${PERSONALITY_IDS.length} personalities to ${path.relative(process.cwd(), outFile)}`)
+console.log(`Wrote ${HULL_IDS.length} hulls + ${WEAPON_IDS.length} weapons + ${WING_IDS.length} wings + ${HULLMOD_IDS.length} hullmods + ${SKILL_IDS.length} skills + ${PORTRAIT_IDS.length} portraits + ${PERSONALITY_IDS.length} personalities + ${NAME_IDS.length} names to ${path.relative(process.cwd(), outFile)}`)

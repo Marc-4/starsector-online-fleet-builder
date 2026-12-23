@@ -4,6 +4,7 @@ import {
   decodeFleet,
   encodeFleetToHash,
   encodeFleetToHashV3,
+  encodeFleetToHashV4,
   hydrateFleet
 } from "./fleetCodec"
 
@@ -120,6 +121,43 @@ describe("fleet codec v4", () => {
       hullmods: ["fluxcoil"],
       smods: ["magazines"],
       fighters: ["broadsword_wing"]
+    })
+  })
+
+  it("decodes legacy v4 officer links", () => {
+    const commander = officerFixture({
+      skills: ["helmsmanship", "field_modulation"],
+      eliteSkills: ["helmsmanship"]
+    })
+    const captain = officerFixture({ id: "cap", type: "captain" })
+    const decoded = decodeOk(
+      encodeFleetToHashV4(
+        [{ ...shipEntry("a"), assignedOfficerId: commander.id }],
+        [commander],
+        captain
+      )
+    )
+    expect(decoded.entries[0].assignedOfficerIndex).toBe(0)
+    expect(decoded.officers[0]).toMatchObject({
+      firstName: "Ada",
+      lastName: "Vance",
+      skills: ["helmsmanship", "field_modulation"],
+      eliteSkills: ["helmsmanship"]
+    })
+    expect(decoded.captain?.type).toBe("captain")
+  })
+
+  it("round-trips names missing from the dictionary", () => {
+    const commander = officerFixture({
+      firstName: "Zzyzx",
+      lastName: "Q'uart"
+    })
+    const decoded = decodeOk(
+      encodeFleetToHash([shipEntry("a")], [commander], null)
+    )
+    expect(decoded.officers[0]).toMatchObject({
+      firstName: "Zzyzx",
+      lastName: "Q'uart"
     })
   })
 
