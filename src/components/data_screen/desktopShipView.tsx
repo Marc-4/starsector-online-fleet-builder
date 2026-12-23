@@ -91,7 +91,11 @@ export type DesktopShipViewProps = {
   onCustomNameChange: (value: string) => void
   /** Commander assigned to this ship (resolved from the fleet roster). */
   assignedOfficer?: officer
+  /** This ship is the fleet captain's flagship. */
+  isFlagship: boolean
   onOpenOfficer: () => void
+  /** Right-click shortcut: unassign the ship's commander. */
+  onUnassignOfficer?: () => void
   onStrip: () => void
 }
 
@@ -166,7 +170,9 @@ export default function DesktopShipView(p: DesktopShipViewProps) {
       <div className="absolute left-2 top-20 flex flex-col gap-1">
         <OfficerPortrait
           officer={p.assignedOfficer}
+          flagship={p.isFlagship}
           onClick={p.onOpenOfficer}
+          onRightClick={p.onUnassignOfficer}
         />
       </div>
       <div className="flex flex-col gap-1 absolute left-2 top-60 w-fit h-fit">

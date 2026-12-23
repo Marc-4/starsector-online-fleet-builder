@@ -242,16 +242,25 @@ export default function FleetStats({
   }
 
   return (
-    <details className="w-full bg-gray-950/70 px-3 py-1.5">
-      <summary className="flex cursor-pointer touch-manipulation list-none items-center justify-center gap-3 text-sm text-amber-300 select-none [&::-webkit-details-marker]:hidden">
-        <span>{shipLabel}</span>
-        <span aria-hidden="true" className="h-4 w-px bg-amber-300" />
+    <details className="group w-full rounded border border-cyan-900/60 bg-gray-950/70">
+      <summary className="flex min-h-11 cursor-pointer touch-manipulation list-none items-center gap-2 px-2 text-xs text-amber-300 select-none [&::-webkit-details-marker]:hidden">
+        <span className="text-cyan-200">{shipLabel}</span>
+        <span aria-hidden="true" className="h-3 w-px bg-amber-300/50" />
         <span>{`${stats.totalDp} DP`}</span>
-        <span aria-hidden="true" className="text-xs text-cyan-200/60">
-          stats
+        {stats.maxBurn !== null && (
+          <>
+            <span aria-hidden="true" className="h-3 w-px bg-amber-300/50" />
+            <span>{stats.maxBurn} burn</span>
+          </>
+        )}
+        <span className="ml-auto text-[10px] text-cyan-200/60 group-open:hidden">
+          stats ▾
+        </span>
+        <span className="ml-auto hidden text-[10px] text-cyan-200/60 group-open:inline">
+          stats ▴
         </span>
       </summary>
-      <div className="grid grid-cols-2 gap-x-4 gap-y-1 pt-2 pb-1">
+      <div className="grid grid-cols-2 gap-x-4 gap-y-1 border-t border-cyan-900/40 px-2 pt-2 pb-2">
         {rows.slice(3).map(([label, value]) => (
           <Row key={label} label={label} value={value} />
         ))}

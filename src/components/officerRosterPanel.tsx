@@ -17,6 +17,7 @@ export default function OfficerRosterPanel({
   onEdit,
   onCreate,
   onDelete,
+  onUnassign,
   caps = BASE_OFFICER_CAPS,
   compact = false
 }: {
@@ -25,6 +26,8 @@ export default function OfficerRosterPanel({
   onEdit: (officer: officer) => void
   onCreate: () => void
   onDelete: (officerId: string) => void
+  /** Right-click shortcut: remove the officer from their ship. */
+  onUnassign?: (officerId: string) => void
   /** Fleet-wide caps granted by the captain's skills. */
   caps?: officerCaps
   compact?: boolean
@@ -54,35 +57,46 @@ export default function OfficerRosterPanel({
   if (compact) {
     return (
       <div className="flex min-w-0 items-center gap-1 overflow-x-auto">
+        {officers.map((o) => {
+          const assigned = assignedHull(o.id)
+          return (
+            <button
+              key={o.id}
+              type="button"
+              onClick={() => onEdit(o)}
+              onContextMenu={(e) => {
+                if (!onUnassign) return
+                e.preventDefault()
+                onUnassign(o.id)
+              }}
+              title={`${o.firstName} ${o.lastName} (Lv ${o.level})${assigned ? ` — ${assigned}` : " — unassigned"}${onUnassign && assigned ? " · right-click to unassign" : ""}`}
+              className={`relative h-11 w-11 shrink-0 border bg-gray-950 touch-manipulation ${assigned ? "border-amber-300/70" : "border-cyan-800"}`}
+            >
+              <img
+                src={resolvePortraitUrl(o.portrait)}
+                alt=""
+                draggable={false}
+                className="h-full w-full object-cover"
+              />
+              {o.type === "ai-core" && (
+                <span className="absolute -top-1 -right-1 text-[9px] leading-none text-cyan-300 drop-shadow-[0_0_2px_black]">
+                  AI
+                </span>
+              )}
+              {assigned && (
+                <span className="absolute inset-x-0 bottom-0 h-1 bg-amber-300" />
+              )}
+            </button>
+          )
+        })}
         <button
           type="button"
           onClick={onCreate}
           title="New officer"
-          className="shrink-0 rounded border border-cyan-800 px-2 py-1 text-xs text-cyan-100 touch-manipulation"
+          className="h-11 w-11 shrink-0 border border-dashed border-cyan-800 text-lg text-cyan-200/70 touch-manipulation"
         >
-          + Officer
+          +
         </button>
-        {officers.map((o) => (
-          <button
-            key={o.id}
-            type="button"
-            onClick={() => onEdit(o)}
-            title={`${o.firstName} ${o.lastName} (${o.level})`}
-            className="relative shrink-0 border border-cyan-800 bg-gray-950 touch-manipulation"
-          >
-            <img
-              src={resolvePortraitUrl(o.portrait)}
-              alt={`${o.firstName} ${o.lastName}`}
-              draggable={false}
-              className="h-8 w-8 object-cover"
-            />
-            {assignedHull(o.id) && (
-              <span className="absolute inset-x-0 bottom-0 truncate bg-cyan-950/80 px-0.5 text-[8px] text-cyan-100">
-                {assignedHull(o.id)}
-              </span>
-            )}
-          </button>
-        ))}
       </div>
     )
   }
@@ -104,7 +118,12 @@ export default function OfficerRosterPanel({
             <button
               type="button"
               onClick={() => onEdit(o)}
-              title="Edit officer"
+              onContextMenu={(e) => {
+                if (!onUnassign) return
+                e.preventDefault()
+                onUnassign(o.id)
+              }}
+              title={`Edit officer${onUnassign && assignedHull(o.id) ? " · right-click to unassign" : ""}`}
               className="shrink-0 cursor-pointer touch-manipulation"
             >
               <img

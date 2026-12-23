@@ -67,6 +67,7 @@ function officerFitsPool(
 
 export default function Screen({ children }: { children?: ReactNode }) {
   const gridRef = useRef<HTMLDivElement>(null)
+  const railRef = useRef<HTMLDivElement>(null)
   const [grid, setGrid] = useState<{ rows: number; cols: number } | null>(null)
   const [bgImage, setBgImage] = useState("")
   const [bgLoaded, setBgLoaded] = useState(false)
@@ -113,6 +114,15 @@ export default function Screen({ children }: { children?: ReactNode }) {
     }
     prevFleetLenRef.current = fleet.length
   }, [fleet, activeTileId])
+
+  // Keep the active ship visible in the fleet rail (horizontal on mobile,
+  // vertical on desktop) without jumping the whole page.
+  useEffect(() => {
+    if (!activeTileId) return
+    railRef.current
+      ?.querySelector(`[data-ship-id="${activeTileId}"]`)
+      ?.scrollIntoView({ block: "nearest", inline: "nearest" })
+  }, [activeTileId])
 
   const sortedFleet = useMemo(
     () =>
@@ -394,7 +404,13 @@ export default function Screen({ children }: { children?: ReactNode }) {
           return { ...e, assignedOfficerId: undefined }
         return e
       })
-      return { ...prev, officers: officersNext, fleet: fleetNext }
+      // The captain is the flagship's officer; a regular officer replaces them.
+      return {
+        ...prev,
+        officers: officersNext,
+        fleet: fleetNext,
+        flagshipId: prev.flagshipId === shipId ? undefined : prev.flagshipId
+      }
     })
   }
   const unassignShipOfficer = (shipId: string) => {
@@ -423,6 +439,17 @@ export default function Screen({ children }: { children?: ReactNode }) {
       )
     }))
   }
+  /** Take an officer off their ship but keep them in the roster. */
+  const unassignOfficer = (officerId: string) => {
+    updateDoc((prev) => ({
+      ...prev,
+      fleet: prev.fleet.map((e) =>
+        e.assignedOfficerId === officerId
+          ? { ...e, assignedOfficerId: undefined }
+          : e
+      )
+    }))
+  }
   const saveCaptain = (next: officer | null) => {
     updateDoc((prev) => ({
       ...prev,
@@ -431,13 +458,21 @@ export default function Screen({ children }: { children?: ReactNode }) {
       flagshipId: next ? prev.flagshipId : undefined
     }))
   }
-  /** Assign the captain to a ship (or clear it with undefined). */
+  /** Assign the captain to a ship as its officer (or clear with undefined). */
   const saveFlagship = (shipId: string | undefined) => {
-    updateDoc((prev) => ({
-      ...prev,
-      flagshipId:
-        shipId && prev.fleet.some((e) => e.id === shipId) ? shipId : undefined
-    }))
+    updateDoc((prev) => {
+      const valid = !!shipId && prev.fleet.some((e) => e.id === shipId)
+      return {
+        ...prev,
+        flagshipId: valid ? shipId : undefined,
+        // The captain occupies the officer slot of the ship they command.
+        fleet: valid
+          ? prev.fleet.map((e) =>
+              e.id === shipId ? { ...e, assignedOfficerId: undefined } : e
+            )
+          : prev.fleet
+      }
+    })
   }
   const removeRosterEditorOfficer = () => {
     if (!rosterEditor?.officer) return
@@ -499,10 +534,51 @@ export default function Screen({ children }: { children?: ReactNode }) {
           <Spinner />
         </div>
       )}
+      {/* Mobile commander bar: captain, officer roster and fleet summary */}
+      <div className="flex flex-col gap-1 lg:hidden">
+        <div className="flex items-stretch gap-1.5">
+          <div className="flex h-11 shrink-0 items-center border border-cyan-900 bg-gray-950/70">
+            <OfficerPortrait
+              compact
+              officer={captain}
+              onClick={() => setShowCaptain(true)}
+            />
+            <button
+              type="button"
+              onClick={() => setShowCaptain(true)}
+              className="min-w-0 max-w-28 self-stretch pl-1.5 pr-2 text-left touch-manipulation"
+            >
+              <span className="block truncate text-[11px] text-cyan-100">
+                {captain
+                  ? `${captain.firstName} ${captain.lastName}`
+                  : "Fleet captain"}
+              </span>
+              <span className="block truncate text-[9px] text-cyan-200/60">
+                {captain ? `Lv ${captain.level}` : "Assign"}
+                {flagship ? ` · ★ ${flagship.ship.meta.hullName}` : ""}
+              </span>
+            </button>
+          </div>
+          <div className="min-w-0 flex-1">
+            <OfficerRosterPanel
+              compact
+              officers={officers}
+              fleet={fleet}
+              caps={caps}
+              onEdit={(o) => setRosterEditor({ officer: o })}
+              onCreate={() => setRosterEditor({ officer: null })}
+              onDelete={deleteOfficer}
+              onUnassign={unassignOfficer}
+            />
+          </div>
+        </div>
+        <FleetStats fleet={fleet} officers={officers} compact />
+      </div>
       <div
-        className="flex shrink-0 items-stretch gap-2 overflow-x-auto overflow-y-hidden pb-1 lg:h-full
+        ref={railRef}
+        className="flex shrink-0 snap-x snap-mandatory items-stretch gap-2 overflow-x-auto overflow-y-hidden pb-1 lg:h-full
           lg:w-[15%] lg:max-2xl:w-[17%] lg:max-xl:w-[19%] lg:max-lg:w-[21%]
-          lg:flex-col lg:gap-0 lg:overflow-x-hidden lg:overflow-y-auto lg:bg-gray-950/70 lg:pb-0"
+          lg:snap-none lg:flex-col lg:gap-0 lg:overflow-x-hidden lg:overflow-y-auto lg:bg-gray-950/70 lg:pb-0"
       >
         <div className="hidden shrink-0 lg:block lg:w-full">
           <div className="flex flex-col items-center gap-1 py-2">
@@ -516,11 +592,6 @@ export default function Screen({ children }: { children?: ReactNode }) {
                 {captain.firstName} {captain.lastName} · {captain.level}
               </span>
             )}
-            {flagship && (
-              <span className="text-[10px] text-amber-300 text-center">
-                ★ {flagship.ship.meta.hullName}
-              </span>
-            )}
           </div>
           <OfficerRosterPanel
             officers={officers}
@@ -529,13 +600,15 @@ export default function Screen({ children }: { children?: ReactNode }) {
             onEdit={(o) => setRosterEditor({ officer: o })}
             onCreate={() => setRosterEditor({ officer: null })}
             onDelete={deleteOfficer}
+            onUnassign={unassignOfficer}
           />
           <FleetStats fleet={fleet} officers={officers} />
         </div>
         {sortedFleet.map((entry) => (
           <div
             key={entry.id}
-            className="w-24 shrink-0 sm:w-28 lg:w-full lg:shrink"
+            data-ship-id={entry.id}
+            className="w-24 shrink-0 snap-start sm:w-28 lg:w-full lg:shrink"
           >
             <SidebarShipTile
               onClick={onTileClick}
@@ -551,27 +624,9 @@ export default function Screen({ children }: { children?: ReactNode }) {
             />
           </div>
         ))}
-        <div className="w-24 shrink-0 sm:w-28 lg:w-full lg:shrink-0">
+        <div className="w-24 shrink-0 snap-start sm:w-28 lg:w-full lg:shrink-0">
           <AddShipButton />
         </div>
-      </div>
-      <div className="shrink-0 lg:hidden flex items-center gap-2">
-        <div className="flex flex-col items-center gap-1">
-          <OfficerPortrait
-            officer={captain}
-            onClick={() => setShowCaptain(true)}
-          />
-        </div>
-        <FleetStats fleet={fleet} officers={officers} compact />
-        <OfficerRosterPanel
-          compact
-          officers={officers}
-          fleet={fleet}
-          caps={caps}
-          onEdit={(o) => setRosterEditor({ officer: o })}
-          onCreate={() => setRosterEditor({ officer: null })}
-          onDelete={deleteOfficer}
-        />
       </div>
       <div
         ref={gridRef}
@@ -589,9 +644,6 @@ export default function Screen({ children }: { children?: ReactNode }) {
               captainMode
               officer={captain}
               caps={caps}
-              ships={fleet}
-              flagshipId={flagshipId}
-              onFlagshipChange={saveFlagship}
               onClose={() => setShowCaptain(false)}
               onSave={(officer) => {
                 saveCaptain(officer)
@@ -623,6 +675,10 @@ export default function Screen({ children }: { children?: ReactNode }) {
               activeTile={activeTile}
               officer={activeOfficer}
               roster={officers}
+              captain={captain}
+              isFlagship={activeTile.id === flagshipId}
+              onAssignCaptain={() => saveFlagship(activeTile.id)}
+              onUnassignCaptain={() => saveFlagship(undefined)}
               caps={caps}
               onCapacitorsIncrement={onCapacitorsIncrement}
               onCapacitorsDecrement={onCapacitorsDecrement}

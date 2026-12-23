@@ -18,6 +18,12 @@ type Props = {
   officer?: officer
   /** Fleet officer roster, for assigning an existing officer. */
   roster: officer[]
+  /** Fleet captain, who can command this ship as its officer (flagship). */
+  captain?: officer | null
+  /** This ship is the captain's flagship. */
+  isFlagship?: boolean
+  onAssignCaptain: () => void
+  onUnassignCaptain: () => void
   /** Fleet-wide caps granted by the captain's skills. */
   caps: officerCaps
   onCapacitorsIncrement: (e?: React.MouseEvent) => void
@@ -38,6 +44,10 @@ export default function ActiveShipPanel({
   activeTile,
   officer,
   roster,
+  captain,
+  isFlagship = false,
+  onAssignCaptain,
+  onUnassignCaptain,
   caps,
   onCapacitorsIncrement,
   onCapacitorsDecrement,
@@ -65,7 +75,9 @@ export default function ActiveShipPanel({
   const [showOfficer, setShowOfficer] = useState(false)
   const [allShipStats, setAllShipStats] = useState<shipStats[]>([])
 
-  const loadout = useLoadoutOp(activeTile, officer)
+  // The fleet captain is the flagship's officer, so their skills apply too.
+  const commander = isFlagship ? captain : officer
+  const loadout = useLoadoutOp(activeTile, commander ?? undefined)
   const {
     allWeaponStats,
     allWingStats,
@@ -240,8 +252,12 @@ export default function ActiveShipPanel({
     onBuildIn: (id: string) => actions.handleBuildIn(id, () => setShowBuildIn(false)),
     onHullmodsChange,
     onCustomNameChange,
-    assignedOfficer: officer,
+    assignedOfficer: commander ?? undefined,
+    isFlagship,
     onOpenOfficer: () => setShowOfficer(true),
+    // Right-click unassigns: the captain leaves the flagship, or the
+    // officer leaves the ship (staying in the roster).
+    onUnassignOfficer: isFlagship ? onUnassignCaptain : onOfficerRemove,
     onStrip
   }
 
@@ -251,6 +267,10 @@ export default function ActiveShipPanel({
       roster={roster}
       ship={activeTile.ship}
       caps={caps}
+      captain={captain}
+      isFlagship={isFlagship}
+      onAssignCaptain={onAssignCaptain}
+      onUnassignCaptain={onUnassignCaptain}
       pickExisting
       onClose={() => setShowOfficer(false)}
       onSave={(next) => {

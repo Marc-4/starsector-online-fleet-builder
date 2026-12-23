@@ -28,7 +28,6 @@ import {
 } from "#/lib/officerParser"
 import type {
   completeShip,
-  fleetEntry,
   officer,
   officerPersonality,
   officerSkillMeta,
@@ -64,9 +63,10 @@ export default function OfficerSelectionModal({
   ship,
   caps = BASE_OFFICER_CAPS,
   pickExisting = false,
-  ships,
-  flagshipId,
-  onFlagshipChange,
+  captain,
+  isFlagship = false,
+  onAssignCaptain,
+  onUnassignCaptain,
   onClose,
   onSave,
   onRemove,
@@ -81,10 +81,11 @@ export default function OfficerSelectionModal({
   caps?: officerCaps
   /** Offer roster officers to assign (ship editor) instead of always creating. */
   pickExisting?: boolean
-  /** Fleet ships, for choosing the captain's flagship. */
-  ships?: fleetEntry[]
-  flagshipId?: string
-  onFlagshipChange?: (shipId: string | undefined) => void
+  /** Fleet captain, assignable to this ship as its commander (flagship). */
+  captain?: officer | null
+  isFlagship?: boolean
+  onAssignCaptain?: () => void
+  onUnassignCaptain?: () => void
   onClose: () => void
   onSave: (officer: officer) => void
   onRemove?: () => void
@@ -122,10 +123,6 @@ export default function OfficerSelectionModal({
   const [isLoading, setIsLoading] = useState(true)
   const [showPortraitPicker, setShowPortraitPicker] = useState(false)
   const [skillError, setSkillError] = useState<string | null>(null)
-  // Flagship edits stay local until Save so Cancel discards them.
-  const [flagshipDraft, setFlagshipDraft] = useState<string | undefined>(
-    flagshipId
-  )
 
   const automated = ship ? isAutomatedShip(ship) : false
   // The draft is created once; re-running the data effect (e.g. when the
@@ -416,6 +413,38 @@ export default function OfficerSelectionModal({
             </div>
 
             <div className="w-full flex-1 flex flex-col gap-3 p-2 max-h-[62dvh] lg:max-h-[70dvh] overflow-y-auto overscroll-contain">
+              {!captainMode && captain && (
+                <div className="flex items-center gap-2 border border-amber-300/40 bg-amber-950/10 px-2 py-1">
+                  <img
+                    src={resolvePortraitUrl(captain.portrait)}
+                    alt=""
+                    draggable={false}
+                    className="h-9 w-9 shrink-0 object-cover"
+                  />
+                  <div className="min-w-0 flex-1">
+                    <p className="truncate text-xs text-amber-200">
+                      ★ Fleet captain: {captain.firstName} {captain.lastName}
+                    </p>
+                    <p className="text-[10px] text-cyan-200/60">
+                      {isFlagship
+                        ? "Commands this ship as its officer (flagship)"
+                        : "Can command this ship as its officer"}
+                    </p>
+                  </div>
+                  {(isFlagship ? onUnassignCaptain : onAssignCaptain) && (
+                    <CommonButton
+                      text={isFlagship ? "Unassign" : "Assign"}
+                      clipPath={false}
+                      onClick={() => {
+                        if (isFlagship) onUnassignCaptain?.()
+                        else onAssignCaptain?.()
+                        onClose()
+                      }}
+                      className="py-0.5 text-xs"
+                    />
+                  )}
+                </div>
+              )}
               {isLoading ? (
                 <p className="text-cyan-200/60 text-sm text-center py-8 animate-pulse">
                   Loading officer data…
@@ -604,40 +633,6 @@ export default function OfficerSelectionModal({
                     </div>
                   )}
 
-                  {captainMode && onFlagshipChange && (
-                    <div>
-                      <h3 className="text-cyan-200 text-sm mb-1">Flagship</h3>
-                      {(ships ?? []).length === 0 ? (
-                        <p className="text-xs text-cyan-200/50">
-                          Add a ship to the fleet first.
-                        </p>
-                      ) : (
-                        <div className="flex flex-wrap gap-1">
-                          {(ships ?? []).map((s) => (
-                            <button
-                              key={s.id}
-                              type="button"
-                              onClick={() =>
-                                setFlagshipDraft(
-                                  flagshipDraft === s.id ? undefined : s.id
-                                )
-                              }
-                              className={`rounded border px-2 py-1 text-xs touch-manipulation ${
-                                flagshipDraft === s.id
-                                  ? "border-amber-300 bg-amber-900/30 text-amber-200"
-                                  : "border-cyan-900 bg-gray-950 text-cyan-200"
-                              }`}
-                            >
-                              {flagshipDraft === s.id ? "★ " : ""}
-                              {s.ship.meta.hullName}
-                              {s.customName ? ` (${s.customName})` : ""}
-                            </button>
-                          ))}
-                        </div>
-                      )}
-                    </div>
-                  )}
-
                   {isCaptain ? (
                     <CaptainSkillTree
                       skills={visibleSkills}
@@ -675,15 +670,7 @@ export default function OfficerSelectionModal({
                   text="Save officer"
                   disabled={!draft || !!saveError}
                   onClick={() => {
-                    if (!draft || saveError) return
-                    if (
-                      captainMode &&
-                      onFlagshipChange &&
-                      flagshipDraft !== flagshipId
-                    ) {
-                      onFlagshipChange(flagshipDraft)
-                    }
-                    onSave(draft)
+                    if (draft && !saveError) onSave(draft)
                   }}
                   className={`py-1 flex-1 ${!draft || saveError ? "opacity-40 cursor-not-allowed" : ""}`}
                 />

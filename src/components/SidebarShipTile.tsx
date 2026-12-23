@@ -127,7 +127,7 @@ export default function SidebarShipTile({
       role="button"
       ref={tileRef}
       onClick={() => onClick(entry)}
-      className={`group ss-ship-card w-full aspect-square ${active ? "bg-cyan-300/30" : "hover:bg-cyan-200/20"}`}
+      className={`group ss-ship-card w-full aspect-square ${active ? "bg-cyan-300/30 ring-1 ring-inset ring-cyan-300" : "hover:bg-cyan-200/20"}`}
     >
       <div className="absolute inset-0 flex brightness-80 items-center justify-center overflow-hidden group-hover:brightness-100 pointer-events-none">
         <ShipDisplay
@@ -138,7 +138,7 @@ export default function SidebarShipTile({
           showEmptySlots={false}
         />
       </div>
-      <h1 className="absolute left-1 max-w-[80%]  top-1 ss-cyan-title max-lg:text-xs text-lg">
+      <h1 className="absolute left-1 max-w-[80%] top-1 truncate ss-cyan-title max-lg:text-xs text-lg">
         {flagship && (
           <span
             role="img"
@@ -170,7 +170,7 @@ export default function SidebarShipTile({
       <CommonButton
         text="−"
         clipPath={false}
-        className="absolute top-1 right-1 px-2 py-1 leading-none"
+        className="absolute top-1 right-1 h-8 min-w-8 px-0 py-0 leading-none text-lg"
         onClick={(e) => {
           e.stopPropagation()
           removeOne(entry.id)
